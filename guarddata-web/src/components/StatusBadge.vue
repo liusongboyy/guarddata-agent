@@ -1,24 +1,36 @@
 <script setup lang="ts">
 /**
- * 状态徽标。**所有状态展示都必须走它**——这是"ERROR 永远灰色"的唯一实现点。
+ * 状态徽标。
+ *
+ * ## 视觉对齐 chatdata 的 `.state` 胶囊
+ *
+ * chatdata 的状态标签是**无圆点的胶囊**，用底色而非描边表达状态。
+ * 这里沿用同一套观感——两个产品的管理台并排看时不该像两个系统。
+ *
+ * ## 唯一的例外是 dot
+ *
+ * 带圆点的版本用于「列表里一眼扫过」的场景（事件列表的严重度）。
+ * 胶囊版用于「需要停下来读」的场景（详情页的读数条）。
+ * **不是两种设计语言**，是同一套色板下的两个密度。
  */
 import { computed } from 'vue'
 import type { StatusStyle } from '../api/verdict'
 
 const props = withDefaults(defineProps<{
   style: StatusStyle
-  /** 是否显示悬停提示 */
   hint?: boolean
   size?: 'sm' | 'md'
+  /** 显示前置圆点。列表里用它增强扫读性 */
+  dot?: boolean
 }>(), {
   hint: true,
   size: 'md',
+  dot: false,
 })
 
 const toneVars = computed(() => ({
-  '--badge-fg': `var(--${props.style.tone})`,
+  '--badge-fg': `var(--${props.style.tone}-ink)`,
   '--badge-bg': `var(--${props.style.tone}-soft)`,
-  '--badge-line': `var(--${props.style.tone}-line)`,
 }))
 </script>
 
@@ -29,7 +41,7 @@ const toneVars = computed(() => ({
     :style="toneVars"
     :title="hint ? style.hint : undefined"
   >
-    <span class="badge__dot" aria-hidden="true" />
+    <span v-if="dot" class="badge__dot" aria-hidden="true" />
     {{ style.label }}
   </span>
 </template>
@@ -39,20 +51,19 @@ const toneVars = computed(() => ({
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 1px 7px 1px 6px;
-  border: 1px solid var(--badge-line);
-  border-radius: 2px;
+  padding: 0.22em 0.62em;
+  border-radius: var(--radius-pill);
   background: var(--badge-bg);
   color: var(--badge-fg);
-  font-size: var(--text-sm);
+  font-size: 0.6875rem;
   font-weight: 550;
   line-height: 1.6;
   white-space: nowrap;
 }
 
-.badge--sm {
-  font-size: var(--text-xs);
-  padding: 0 5px 0 4px;
+.badge--md {
+  font-size: var(--text-sm);
+  padding: 0.26em 0.7em;
 }
 
 .badge__dot {

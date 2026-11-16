@@ -1,187 +1,170 @@
 <script setup lang="ts">
 /**
- * 应用骨架：顶栏 + 侧边导航 + 内容区。
+ * 应用骨架：顶栏（品牌 + 横向导航 + 用户菜单）+ 内容区。
  *
- * 导航项与路由共用一份清单（见 router.ts），免得"菜单里看得见、点进去 403"。
+ * ## 与 chatdata-agent 的管理台一致
+ *
+ * 导航是**顶栏里的一组分段控件**，不是左侧栏：底是 `--surface-sunk`，
+ * 当前项是浮起的白色药丸。同一个产品族的两个管理台并排看时不该像两个系统。
+ *
+ * 左栏那种布局适合 8+ 个入口的深层管理台（chatdata 有 8 个页）。
+ * 我们只有 3 个，横排更省空间，也让"事件"这类高频页离视线更近。
  */
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import { currentUser, logout } from '../composables/useSession'
 import { NAV_ITEMS } from '../router'
+import UserMenu from './UserMenu.vue'
 
 const route = useRoute()
-const activeName = computed(() => route.name as string | undefined)
+
+const activeName = computed(() => {
+  // 详情页 (/incidents/1) 应让"事件"高亮，而不是什么都不亮
+  const name = route.name as string | undefined
+  if (name === 'incident-detail') return 'incidents'
+  return name
+})
+
+const displayName = computed(() => currentUser.value?.name || currentUser.value?.subject || '')
+const account = computed(() => currentUser.value?.subject ?? '')
 </script>
 
 <template>
   <div class="shell">
-    <header class="shell__top">
+    <header class="topbar">
       <div class="brand">
-        <span class="brand__mark" aria-hidden="true" />
-        <span class="brand__name">数据质量</span>
-        <span class="brand__sub">guarddata</span>
+        <span class="logo" aria-hidden="true">质</span>
+        <span class="wordmark">数据质量</span>
+        <span class="brand-meta mono">GUARD</span>
       </div>
-      <div class="shell__spacer" />
-      <slot name="top-right" />
-      <div v-if="currentUser" class="user">
-        <span class="user__name">{{ currentUser.name || currentUser.subject }}</span>
-        <button class="user__out" type="button" @click="logout">退出</button>
-      </div>
-    </header>
 
-    <div class="shell__body">
       <nav class="nav" aria-label="主导航">
         <RouterLink
           v-for="item in NAV_ITEMS"
           :key="item.name"
           :to="{ name: item.name }"
-          class="nav__item"
-          :class="{ 'nav__item--active': activeName === item.name }"
+          class="nav-item"
+          :class="{ 'nav-item-active': activeName === item.name }"
         >
-          <span class="nav__label">{{ item.label }}</span>
-          <span v-if="item.hint" class="nav__hint">{{ item.hint }}</span>
+          {{ item.label }}
         </RouterLink>
       </nav>
 
-      <main class="main">
-        <slot />
-      </main>
-    </div>
+      <div class="topbar-spacer" />
+
+      <UserMenu
+        v-if="currentUser"
+        :name="displayName"
+        :username="account"
+        @logout="logout"
+      />
+    </header>
+
+    <main class="main">
+      <slot />
+    </main>
   </div>
 </template>
 
 <style scoped>
 .shell {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
+  min-height: 100dvh;
+  display: grid;
+  grid-template-rows: auto 1fr;
 }
 
-.shell__top {
+.topbar {
   display: flex;
   align-items: center;
-  gap: var(--sp-4);
-  height: 52px;
-  padding: 0 var(--sp-5);
+  gap: var(--space-5);
+  padding: 0 32px;
+  height: 68px;
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  backdrop-filter: blur(14px);
   border-bottom: 1px solid var(--line);
-  background: var(--surface);
-  flex-shrink: 0;
+  position: sticky;
+  top: 0;
+  z-index: 10;
 }
 
 .brand {
   display: flex;
-  align-items: baseline;
-  gap: var(--sp-2);
+  align-items: center;
+  gap: 10px;
 }
 
-/* 标记：一个实心方块 + 一条竖线，暗示"监控刻度"而不是 logo 图形 */
-.brand__mark {
-  width: 7px;
-  height: 7px;
-  background: var(--ink);
-  align-self: center;
-  box-shadow: 0 0 0 3px var(--surface), 0 0 0 4px var(--line);
-}
-
-.brand__name {
-  font-size: var(--text-md);
-  font-weight: 600;
-  letter-spacing: -0.01em;
-}
-
-.brand__sub {
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  color: var(--ink-faint);
-  letter-spacing: 0.02em;
-}
-
-.shell__spacer {
-  flex: 1;
-}
-
-.user {
+.logo {
   display: flex;
   align-items: center;
-  gap: var(--sp-3);
-  font-size: var(--text-sm);
+  justify-content: center;
+  width: 31px;
+  height: 31px;
+  border-radius: 9px;
+  background: var(--gradient-accent);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 800;
 }
 
-.user__name {
-  color: var(--ink-soft);
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-}
-
-.user__out {
-  border: 1px solid var(--line);
-  background: transparent;
-  color: var(--ink-faint);
-  padding: 1px 8px;
-  border-radius: 2px;
-  font-size: var(--text-xs);
-}
-
-.user__out:hover {
-  border-color: var(--line-strong);
-  color: var(--ink);
-}
-
-.shell__body {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-}
-
-.nav {
-  width: 188px;
-  flex-shrink: 0;
-  border-right: 1px solid var(--line);
-  background: var(--surface);
-  padding: var(--sp-3) var(--sp-2);
-  overflow-y: auto;
-}
-
-.nav__item {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  padding: 7px var(--sp-3);
-  border-radius: var(--radius);
-  color: var(--ink-soft);
-  text-decoration: none;
-  border-left: 2px solid transparent;
-  transition: background var(--dur-fast) var(--ease),
-              color var(--dur-fast) var(--ease);
-}
-
-.nav__item:hover {
-  background: var(--surface-sunk);
-  color: var(--ink);
-  text-decoration: none;
-}
-
-.nav__item--active {
-  background: var(--surface-sunk);
-  color: var(--ink);
-  border-left-color: var(--ink);
-  font-weight: 550;
-}
-
-.nav__label {
+.wordmark {
+  font-family: var(--font-display);
   font-size: var(--text-base);
+  font-weight: 750;
+  letter-spacing: 0.04em;
+  color: var(--ink);
 }
 
-.nav__hint {
-  font-size: var(--text-xs);
+.brand-meta {
+  margin-left: var(--space-1);
+  font-size: 9px;
+  letter-spacing: 0.16em;
   color: var(--ink-faint);
-  font-weight: 400;
+}
+
+/* 导航是一组分段控件，不是页眉下划线——当前项靠"浮起的白药丸"表达 */
+.nav {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 11px;
+  background: var(--surface-sunk);
+  overflow-x: auto;
+}
+
+.nav-item {
+  display: inline-flex;
+  align-items: center;
+  padding: 7px 15px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--ink-soft);
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    color var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out),
+    box-shadow var(--duration-fast) var(--ease-out);
+}
+
+.nav-item:hover {
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.nav-item-active {
+  background: var(--surface);
+  color: var(--accent-deep);
+  font-weight: 650;
+  box-shadow: var(--shadow-sm);
+}
+
+.topbar-spacer {
+  flex: 1;
 }
 
 .main {
-  flex: 1;
+  padding: var(--space-5) 32px var(--space-7);
   min-width: 0;
-  overflow-y: auto;
-  padding: var(--sp-5) var(--sp-6) var(--sp-8);
 }
 </style>

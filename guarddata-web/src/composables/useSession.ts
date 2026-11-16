@@ -68,7 +68,17 @@ export function login(redirect = window.location.pathname) {
   window.location.href = `/login?redirect=${encodeURIComponent(redirect)}`
 }
 
-/** 退出。 */
+/**
+ * 退出。
+ *
+ * 走**网关的** `/bff/logout`（不是 service）：会话在网关，
+ * service 不看 Cookie，清不到它。
+ *
+ * 用整页跳转而不是 fetch + 前端路由：退出要让浏览器丢掉所有会话状态，
+ * 而 fetch 拿到的重定向会被跟随成一个普通请求——Cookie 清掉了，
+ * 但页面内存里的用户信息还在。
+ */
 export function logout() {
-  window.location.href = '/bff/logout'
+  // 用 replace 而不是 href：退出后不该能"后退"回到已登录的页面
+  window.location.replace('/bff/logout')
 }

@@ -114,17 +114,6 @@ public class DevLoginController {
                 });
     }
 
-    /** 退出：清掉 Cookie。 */
-    @GetMapping("/bff/logout")
-    public Mono<ResponseEntity<Void>> logout(ServerHttpResponse response) {
-        response.getHeaders().add("Set-Cookie", ResponseCookie
-                .from(TOKEN_COOKIE, "")
-                .httpOnly(true).path("/").maxAge(0).build().toString());
-        return Mono.just(ResponseEntity.status(HttpStatus.FOUND)
-                .location(URI.create("/app/login"))
-                .<Void>build());
-    }
-
     private String fetchToken() throws Exception {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("username", username);

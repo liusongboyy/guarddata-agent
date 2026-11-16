@@ -171,3 +171,20 @@ export interface Page<T> {
 export function totalPages(page: Page<unknown>): number {
   return page.size <= 0 ? 0 : Math.ceil(page.total / page.size)
 }
+
+/** 接入的表。 */
+export interface GuardTable {
+  id: number
+  datasourceId: number
+  schemaName: string | null
+  tableName: string
+  label: string | null
+  comment: string | null
+  timeColumn: string | null
+  partitionMode: string
+  snapshot: boolean
+  primaryKey: string | null
+  samplingJson: string | null
+  enabled: boolean
+  checkCount: number
+}

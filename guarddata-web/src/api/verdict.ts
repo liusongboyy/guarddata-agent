@@ -25,7 +25,11 @@ export interface StatusStyle {
   label: string
   /** 一句话解释。悬停或空状态时用。 */
   hint: string
-  /** CSS 变量前缀：`fail` / `warn` / `pass` / `blind` / `observe` */
+  /**
+   * CSS 变量前缀。对应 tokens.css 里的一组三件套（`--x` / `--x-soft` / `--x-ink`）。
+   *
+   * **`blind` 是灰色的**：监控失效不是数据异常，见 tokens 里的说明。
+   */
   tone: 'fail' | 'warn' | 'pass' | 'blind' | 'observe'
 }
 

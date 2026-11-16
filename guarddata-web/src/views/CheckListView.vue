@@ -1,57 +1,123 @@
 <script setup lang="ts">
 /**
- * 检查列表与手工触发。
+ * 检查页：先选表，再看这张表的检查。
  *
- * ## 为什么按表筛选
+ * ## 为什么是「选表」而不是「输入表 id」
  *
- * 检查总是属于某张表，而人排查问题时的思路是"订单表怎么了"。
- * 后端接口也按 tableId 查（`/checks?tableId=`），所以页面需要一个表的入口。
- * M4 之前没有表管理页，这里用「输入表 id」过渡，M4 后半做接入向导时替换。
+ * 上一版要求人输入表 id。那不是"不够方便"，是**页面根本不能用**：
+ * 人不知道有哪些表，更不知道 id 是几——除了直接查数据库的人，
+ * 没人能从这个空白表单里填出正确的值。
+ *
+ * 现在：左边列出所有接入的表（带注释与检查数），点一个看它的检查。
+ *
+ * ## 「手工触发」在做什么
+ *
+ * 它会**真的去查一次业务库**，按当前配置算一遍指标点并给出判定。
+ * 这不是"测试连通性"，也不是"保存配置"——它会产生一条指标点
+ * （或一条异常）。按钮上写"立即执行"而不是"触发"，
+ * 副标题写明它会查库，避免人以为这是个无副作用的操作。
  */
-import { onMounted, ref } from 'vue'
-import { listChecks, runCheck } from '../api/guard'
+import { computed, onMounted, ref, watch } from 'vue'
+import { listChecks, listTables, runCheck } from '../api/guard'
 import { errorMessage } from '../api/http'
-import type { Check, RunResult } from '../api/types'
+import type { Check, GuardTable, RunResult } from '../api/types'
 import { formatTime, verdictStyle } from '../api/verdict'
 import AsyncBlock from '../components/AsyncBlock.vue'
-import DataTable from '../components/DataTable.vue'
 import PageHeader from '../components/PageHeader.vue'
+import Pagination from '../components/Pagination.vue'
+import SearchBar from '../components/SearchBar.vue'
 import StatusBadge from '../components/StatusBadge.vue'
 
-const tableIdInput = ref('')
-const activeTableId = ref<number | null>(null)
+// ── 表清单 ──
+const tables = ref<GuardTable[]>([])
+const tablesLoading = ref(true)
+const tablesError = ref<unknown>(null)
+const selectedId = ref<number | null>(null)
+
+// ── 选中表的检查 ──
 const checks = ref<Check[]>([])
-const loading = ref(false)
-const error = ref<unknown>(null)
+const checksLoading = ref(false)
+const checksError = ref<unknown>(null)
+
 const busyId = ref<number | null>(null)
 const notice = ref('')
-
-/** 本次会话内每次手工执行的结果，按检查 id 索引。 */
 const lastRuns = ref<Record<number, RunResult>>({})
+const showCreateHint = ref(false)
 
-async function load() {
-  if (activeTableId.value == null) return
-  loading.value = true
-  error.value = null
+// ── 搜索与分页 ──
+const query = ref('')
+const page = ref(1)
+const PAGE_SIZE = 10
+
+/** 搜索：名称、列名、指标类型、口径。 */
+const filteredChecks = computed<Check[]>(() => {
+  const q = query.value.trim().toLowerCase()
+  if (!q) return checks.value
+  return checks.value.filter((c) => {
+    let metric = ''
+    try {
+      metric = (JSON.parse(c.metricJson) as { type?: string }).type ?? ''
+    } catch {
+      // 配置损坏的检查仍可被搜索命中（按名称）
+    }
+    return c.name.toLowerCase().includes(q)
+      || (c.columnName ?? '').toLowerCase().includes(q)
+      || metric.toLowerCase().includes(q)
+      || c.caliber.toLowerCase().includes(q)
+  })
+})
+
+const pagedChecks = computed<Check[]>(() => {
+  const start = (page.value - 1) * PAGE_SIZE
+  return filteredChecks.value.slice(start, start + PAGE_SIZE)
+})
+
+/** 切换表时回第一页并清搜索。 */
+function resetPaging() {
+  page.value = 1
+  query.value = ''
+}
+
+watch(query, () => { page.value = 1 })
+
+const selectedTable = computed(
+  () => tables.value.find((t) => t.id === selectedId.value) ?? null,
+)
+
+async function loadTables() {
+  tablesLoading.value = true
+  tablesError.value = null
   try {
-    checks.value = await listChecks(activeTableId.value)
+    tables.value = await listTables()
+    // 自动选中第一张有检查的表：人打开页面想看的是"有什么在跑"，
+    // 而不是先做一次选择
+    if (selectedId.value == null && tables.value.length > 0) {
+      const withChecks = tables.value.find((t) => t.checkCount > 0) ?? tables.value[0]
+      await selectTable(withChecks.id)
+    }
   } catch (e) {
-    error.value = e
+    tablesError.value = e
   } finally {
-    loading.value = false
+    tablesLoading.value = false
   }
 }
 
-function search() {
-  const id = Number(tableIdInput.value.trim())
-  if (!Number.isFinite(id) || id <= 0) {
-    notice.value = '请输入有效的表 id（正整数）'
-    return
+async function selectTable(id: number) {
+  selectedId.value = id
+  resetPaging()
+  checksLoading.value = true
+  checksError.value = null
+  checks.value = []
+  try {
+    checks.value = await listChecks(id)
+  } catch (e) {
+    checksError.value = e
+  } finally {
+    checksLoading.value = false
   }
-  notice.value = ''
-  activeTableId.value = id
-  void load()
 }
+
+onMounted(loadTables)
 
 async function run(c: Check) {
   busyId.value = c.id
@@ -70,7 +136,7 @@ function lastRun(c: Check): RunResult | undefined {
   return lastRuns.value[c.id]
 }
 
-/** 从 metric_json 里取 type，列表要显示"这条检查测什么"。 */
+/** 从 metric_json 取类型。列表要显示"这条检查测什么"。 */
 function metricType(c: Check): string {
   try {
     const j = JSON.parse(c.metricJson) as { type?: string }
@@ -80,276 +146,564 @@ function metricType(c: Check): string {
   }
 }
 
-onMounted(() => {
-  // 允许通过 ?tableId= 直接进入，便于从别处跳转
-  const q = new URLSearchParams(window.location.search).get('tableId')
-  if (q) {
-    tableIdInput.value = q
-    search()
-  }
-})
+/** 表的显示名：优先中文注释，其次 label，最后物理名。 */
+function tableTitle(t: GuardTable): string {
+  return t.label || t.comment || t.tableName
+}
 </script>
 
 <template>
   <PageHeader
     title="检查"
-    description="监控配置。每条检查是一个指标加一个判定方式，手工触发会真的查询业务库。"
-  />
-
-  <div class="toolbar">
-    <label class="search">
-      <span class="search__label">表 id</span>
-      <input
-        v-model="tableIdInput"
-        class="input"
-        inputmode="numeric"
-        placeholder="如 1"
-        @keyup.enter="search"
-      />
-    </label>
-    <button class="btn" @click="search">载入检查</button>
-    <span class="toolbar__hint">
-      检查按表组织。表管理页（接入向导）在后续版本提供，当前用表 id 进入。
-    </span>
-  </div>
-
-  <p v-if="notice" class="notice">{{ notice }}</p>
-
-  <AsyncBlock :loading="loading" :error="error" @retry="load">
-    <template v-if="activeTableId != null">
-      <DataTable v-if="checks.length > 0">
-        <template #head>
-          <tr>
-            <th>名称</th>
-            <th style="width: 128px">指标</th>
-            <th style="width: 84px">类型</th>
-            <th style="width: 66px">启用</th>
-            <th style="width: 108px">最近结果</th>
-            <th style="width: 100px" />
-          </tr>
-        </template>
-        <template #body>
-          <tr v-for="c in checks" :key="c.id">
-            <td>
-              <span class="check-name">{{ c.name }}</span>
-              <span class="check-caliber">{{ c.caliber }}</span>
-            </td>
-            <td><code>{{ metricType(c) }}</code></td>
-            <td class="tiny faint">{{ c.kind }}{{ c.columnName ? ` · ${c.columnName}` : '' }}</td>
-            <td class="tiny">{{ c.enabled ? '是' : '否' }}</td>
-            <td>
-              <template v-if="lastRun(c)">
-                <StatusBadge :style="verdictStyle(lastRun(c)!.status)" size="sm" />
-                <span class="run-time num">{{ formatTime(lastRun(c)!.ts) }}</span>
-              </template>
-              <span v-else class="faint tiny">未执行</span>
-            </td>
-            <td>
-              <button
-                class="link"
-                :disabled="busyId === c.id"
-                @click="run(c)"
-              >
-                {{ busyId === c.id ? '执行中…' : '执行' }}
-              </button>
-            </td>
-          </tr>
-        </template>
-      </DataTable>
-
-      <div v-else class="empty">
-        <p class="empty__title">表 #{{ activeTableId }} 下没有检查</p>
-        <p class="empty__hint">
-          检查由接入向导自动推导（建议检查），当前版本需要先通过向导或 SQL 建好。
-        </p>
-      </div>
-
-      <!-- 执行结果：展开显示实际 SQL 与判定依据 -->
-      <section
-        v-for="c in checks.filter((x) => lastRun(x))"
-        :key="`run-${c.id}`"
-        class="run-result"
-      >
-        <header class="run-result__head">
-          <StatusBadge :style="verdictStyle(lastRun(c)!.status)" size="sm" />
-          <span class="run-result__name">{{ c.name }}</span>
-          <span class="run-result__spacer" />
-          <span class="faint tiny">{{ lastRun(c)!.triggeredBy }}</span>
-        </header>
-        <dl class="run-result__facts">
-          <dt>采集值</dt>
-          <dd class="num">{{ lastRun(c)!.value ?? '—' }}</dd>
-          <dt>基线</dt>
-          <dd>{{ lastRun(c)!.baselineDesc }}</dd>
-          <dt>指标点</dt>
-          <dd>{{ lastRun(c)!.metricPointWritten ? '已写入' : '未写入（不判定的状态不写点）' }}</dd>
-          <dt>异常</dt>
-          <dd>{{ lastRun(c)!.anomalyId != null ? `已产生 #${lastRun(c)!.anomalyId}` : '无' }}</dd>
-        </dl>
-        <details class="run-result__sql">
-          <summary>实际执行的 SQL</summary>
-          <pre>{{ lastRun(c)!.sql }}</pre>
-        </details>
-      </section>
+    description="每条检查是一个指标加一个判定方式。「立即执行」会真的查询一次业务库并产生指标点与判定——它不是保存，也不是连通性测试。"
+  >
+    <template #actions>
+      <button class="btn btn-primary" type="button" @click="showCreateHint = true">
+        新建监控
+      </button>
     </template>
+  </PageHeader>
 
-    <div v-else class="empty">
-      <p class="empty__title">选择一张表</p>
-      <p class="empty__hint">
-        输入表 id 后载入它的检查列表。检查按表组织，因为排查问题的思路是
-        「订单表怎么了」，而不是「所有检查怎么了」。
+  <!-- 创建入口：当前版本没有接入向导，明说而不是给一个点了没反应的按钮 -->
+  <div v-if="showCreateHint" class="note create-hint">
+    <div class="create-hint__body">
+      <p class="create-hint__title">接入向导还没做好</p>
+      <p class="create-hint__text">
+        完整的「选表 → 画像 → 确认建议检查与维度 → 计划」流程在下一个迭代。
+        当前创建一条监控需要两步 SQL：先在 <code>gd_table</code> 接入表，
+        再在 <code>gd_check</code> 写检查定义。
+      </p>
+      <pre class="create-hint__sql">-- 1) 接入一张表
+INSERT INTO gd_table (datasource_id, schema_name, table_name,
+                      time_column, partition_mode, enabled)
+VALUES (1, 'biz', 'orders', 'dt', 'RANGE', 1);
+
+-- 2) 加一条行数检查
+INSERT INTO gd_check (table_id, name, kind, metric_json, detect_json,
+                      caliber, severity, schedule_json, enabled, source)
+VALUES (LAST_INSERT_ID(), '表行数', 'TABLE',
+        '{&#34;type&#34;:&#34;ROW_COUNT&#34;}', '{&#34;mode&#34;:&#34;AUTO&#34;}',
+        '统计一个分区内的全部行数', 'FAIL',
+        '{&#34;cron&#34;:&#34;0 0 6 * * *&#34;,&#34;timezone&#34;:&#34;Asia/Shanghai&#34;,&#34;windowOffset&#34;:-1}', 1, 'MANUAL');</pre>
+      <p class="create-hint__note">
+        注意 cron 是 <b>6 段</b>（秒 分 时 日 月 周），不是 Unix 的 5 段。
       </p>
     </div>
-  </AsyncBlock>
+    <button class="create-hint__close" type="button" aria-label="关闭" @click="showCreateHint = false">
+      ×
+    </button>
+  </div>
+
+  <p v-if="notice" class="note note-danger">{{ notice }}</p>
+
+  <div class="layout">
+    <!-- 左：表清单 -->
+    <aside class="tables" aria-labelledby="tables-heading">
+      <div class="tables__head">
+        <h2 id="tables-heading" class="tables__title">接入的表</h2>
+        <span class="tables__count mono">{{ tables.length }}</span>
+      </div>
+
+      <AsyncBlock :loading="tablesLoading" :error="tablesError" @retry="loadTables">
+        <ul v-if="tables.length > 0" class="tables__list">
+          <li v-for="t in tables" :key="t.id">
+            <button
+              type="button"
+              class="table-item"
+              :class="{ 'table-item--on': selectedId === t.id }"
+              :aria-current="selectedId === t.id ? 'true' : undefined"
+              @click="selectTable(t.id)"
+            >
+              <span class="table-item__name">{{ tableTitle(t) }}</span>
+              <span class="table-item__meta">
+                <span class="mono">{{ t.tableName }}</span>
+                <span v-if="t.schemaName" class="faint">· {{ t.schemaName }}</span>
+              </span>
+              <span class="table-item__foot">
+                <span class="state" :class="t.checkCount > 0 ? 'state-on' : 'state-off'">
+                  {{ t.checkCount }} 条检查
+                </span>
+                <span v-if="t.snapshot" class="tag tag-warn">快照表</span>
+              </span>
+            </button>
+          </li>
+        </ul>
+
+        <div v-else class="tables__empty">
+          <p>还没有接入的表</p>
+          <p class="tables__empty-hint">
+            表接入向导在下一个版本提供。当前需要通过 SQL 建好
+            <code>gd_table</code> 与 <code>gd_check</code>。
+          </p>
+        </div>
+      </AsyncBlock>
+    </aside>
+
+    <!-- 右：选中表的检查 -->
+    <section class="check-panel" aria-labelledby="checks-heading">
+      <template v-if="selectedTable">
+        <div class="check-panel__head">
+          <div>
+            <h2 id="checks-heading" class="check-panel__title">{{ tableTitle(selectedTable) }}</h2>
+            <p class="check-panel__meta mono">
+              {{ selectedTable.schemaName ? selectedTable.schemaName + '.' : ''
+              }}{{ selectedTable.tableName }}
+              <template v-if="selectedTable.timeColumn">
+                · 时间列 <b>{{ selectedTable.timeColumn }}</b>
+              </template>
+              <template v-else>
+                · <span class="check-panel__warn">未声明时间列</span>
+              </template>
+            </p>
+          </div>
+        </div>
+
+        <SearchBar
+          v-if="checks.length > 0"
+          v-model="query"
+          placeholder="搜索检查名、列名、指标或口径…"
+          :filtered="filteredChecks.length"
+          :total="checks.length"
+        />
+
+        <AsyncBlock
+          :loading="checksLoading"
+          :error="checksError"
+          @retry="selectTable(selectedTable.id)"
+        >
+          <div v-if="filteredChecks.length > 0" class="cards">
+            <article v-for="c in pagedChecks" :key="c.id" class="card check-card">
+              <header class="check-card__head">
+                <h3 class="check-card__name">{{ c.name }}</h3>
+                <span class="tag mono">{{ metricType(c) }}</span>
+                <span v-if="c.columnName" class="tag mono">{{ c.columnName }}</span>
+                <span v-if="!c.enabled" class="state state-off">已停用</span>
+                <StatusBadge
+                  v-if="lastRun(c)"
+                  :style="verdictStyle(lastRun(c)!.status)"
+                  size="sm"
+                  dot
+                />
+                <span class="check-card__spacer" />
+
+                <button
+                  class="btn btn-primary btn-sm"
+                  type="button"
+                  :disabled="busyId === c.id || !c.enabled"
+                  :title="c.enabled
+                    ? '立即查询一次业务库并给出判定'
+                    : '检查已停用，不能执行'"
+                  @click="run(c)"
+                >
+                  {{ busyId === c.id ? '执行中…' : '立即执行' }}
+                </button>
+              </header>
+
+              <p class="check-card__caliber">{{ c.caliber }}</p>
+
+              <dl class="meta check-card__meta">
+                <div>
+                  <dt>指标</dt>
+                  <dd class="mono">{{ metricType(c) }}</dd>
+                </div>
+                <div>
+                  <dt>范围</dt>
+                  <dd>{{ c.kind }}{{ c.columnName ? ` · ${c.columnName}` : ' · 整表' }}</dd>
+                </div>
+                <div>
+                  <dt>来源</dt>
+                  <dd>{{ c.source === 'SUGGESTED' ? '系统建议' : '手工配置' }}</dd>
+                </div>
+              </dl>
+
+              <!-- 执行结果 -->
+              <div v-if="lastRun(c)" class="run">
+                <div class="run__facts">
+                  <div class="run__fact">
+                    <span class="run__label">采集值</span>
+                    <span class="run__value mono">{{ lastRun(c)!.value ?? '—' }}</span>
+                  </div>
+                  <div class="run__fact">
+                    <span class="run__label">基线</span>
+                    <span class="run__value">{{ lastRun(c)!.baselineDesc }}</span>
+                  </div>
+                  <div class="run__fact">
+                    <span class="run__label">业务时间</span>
+                    <span class="run__value mono">{{ formatTime(lastRun(c)!.ts) }}</span>
+                  </div>
+                  <div class="run__fact">
+                    <span class="run__label">指标点</span>
+                    <span class="run__value">
+                      {{ lastRun(c)!.metricPointWritten ? '已写入' : '未写入（该状态不判定）' }}
+                    </span>
+                  </div>
+                </div>
+
+                <p class="run__why">
+                  <b>判定依据</b>{{ lastRun(c)!.triggeredBy }}
+                </p>
+
+                <p v-if="lastRun(c)!.anomalyId != null" class="run__anomaly">
+                  已产生异常 #{{ lastRun(c)!.anomalyId }}，可在「事件」页处理。
+                </p>
+
+                <details class="run__sql">
+                  <summary>这次实际执行的 SQL</summary>
+                  <pre>{{ lastRun(c)!.sql }}</pre>
+                </details>
+              </div>
+            </article>
+          </div>
+
+          <div v-else-if="checks.length > 0" class="empty">
+            <p class="empty__title">没有匹配「{{ query }}」的检查</p>
+            <p class="empty__hint">清空搜索词可以看到全部 {{ checks.length }} 条检查。</p>
+          </div>
+
+          <div v-else class="empty">
+            <p class="empty__title">这张表还没有检查</p>
+            <p class="empty__hint">
+              检查由接入向导根据画像自动推导（行数、空值率、唯一值数、延迟）。
+              当前版本需要用 SQL 建 <code>gd_check</code>。
+              没有检查的表，监控不会产出任何事件。
+            </p>
+          </div>
+
+          <Pagination
+            v-if="filteredChecks.length > PAGE_SIZE"
+            :page="page"
+            :size="PAGE_SIZE"
+            :total="filteredChecks.length"
+            @update:page="(p) => (page = p)"
+          />
+        </AsyncBlock>
+      </template>
+
+      <div v-else-if="!tablesLoading" class="empty">
+        <p class="empty__title">从左边选一张表</p>
+        <p class="empty__hint">
+          检查按表组织——排查问题时的思路是「订单表怎么了」，
+          而不是「所有检查怎么了」。
+        </p>
+      </div>
+    </section>
+  </div>
 </template>
 
 <style scoped>
-.toolbar {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  margin-bottom: var(--sp-3);
-  flex-wrap: wrap;
+.layout {
+  display: grid;
+  grid-template-columns: 268px minmax(0, 1fr);
+  gap: var(--space-4);
+  align-items: start;
 }
 
-.search {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
+@media (max-width: 900px) {
+  .layout {
+    grid-template-columns: 1fr;
+  }
 }
 
-.search__label {
+.create-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+
+.create-hint__body {
+  flex: 1;
+  min-width: 0;
+}
+
+.create-hint__title {
+  font-weight: 650;
+  margin-bottom: var(--space-1);
+}
+
+.create-hint__text {
+  font-size: var(--text-sm);
+  line-height: 1.65;
+  color: var(--ink-soft);
+}
+
+.create-hint__sql {
+  margin-top: var(--space-3);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+}
+
+.create-hint__note {
+  margin-top: var(--space-2);
   font-size: var(--text-xs);
   color: var(--ink-faint);
 }
 
-.toolbar__hint {
-  font-size: var(--text-xs);
+.create-hint__close {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
   color: var(--ink-faint);
+  font-size: 16px;
+  line-height: 1;
 }
 
-.input {
-  border: 1px solid var(--line-strong);
-  border-radius: 2px;
-  background: var(--surface);
+.create-hint__close:hover {
+  background: var(--surface-sunk);
   color: var(--ink);
-  padding: 4px 8px;
-  font: inherit;
+}
+
+/* ── 左栏 ── */
+
+.tables {
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+  min-width: 0;
+}
+
+.tables__head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--line);
+}
+
+.tables__title {
   font-size: var(--text-sm);
-  font-family: var(--font-mono);
-  width: 100px;
+  font-weight: 650;
 }
 
-.notice {
-  padding: var(--sp-2) var(--sp-3);
-  margin-bottom: var(--sp-3);
-  background: var(--accent-soft);
-  border: 1px solid var(--line);
-  border-radius: 2px;
-  font-size: var(--text-sm);
-}
-
-.check-name {
-  display: block;
-  font-weight: 550;
-}
-
-.check-caliber {
-  display: block;
+.tables__count {
+  margin-left: auto;
   font-size: var(--text-xs);
   color: var(--ink-faint);
-  max-width: 52ch;
+}
+
+.tables__list {
+  list-style: none;
+  margin: 0;
+  padding: var(--space-2);
+  max-height: calc(100dvh - 260px);
+  overflow-y: auto;
+}
+
+.table-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  padding: var(--space-2) var(--space-3);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  text-align: left;
+  transition: background-color var(--duration-fast) var(--ease-out);
+}
+
+.table-item:hover {
+  background: var(--surface-sunk);
+}
+
+.table-item--on {
+  background: var(--accent-soft);
+}
+
+.table-item__name {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.table-item__meta {
+  font-size: var(--text-xs);
+  color: var(--ink-faint);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.run-time {
-  display: block;
+.table-item__foot {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-top: 2px;
+}
+
+.tables__empty {
+  padding: var(--space-5) var(--space-4);
+  text-align: center;
+  font-size: var(--text-sm);
+}
+
+.tables__empty-hint {
+  margin-top: var(--space-2);
   font-size: var(--text-xs);
+  color: var(--ink-faint);
+  line-height: 1.6;
+}
+
+/* ── 右栏 ── */
+
+/* 类名不能用 .checks —— chatdata 的 global.css 里那个类
+   是"勾选项组"（display:flex），撞上之后右栏的子元素会并排。 */
+.check-panel {
+  /* 网格子项的默认 min-width 是 auto，内容宽时会撑破列宽 */
+  min-width: 0;
+}
+
+.check-panel__head {
+  margin-bottom: var(--space-3);
+}
+
+.check-panel__title {
+  font-family: var(--font-display);
+  font-size: var(--text-xl);
+  font-weight: 750;
+  letter-spacing: -0.02em;
+}
+
+.check-panel__meta {
+  margin-top: var(--space-1);
+  font-size: var(--text-sm);
+  color: var(--ink-soft);
+}
+
+.check-panel__warn {
+  color: var(--warn-ink);
+}
+
+/* ── 检查卡片 ── */
+
+.cards {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.check-card {
+  padding: var(--space-4);
+}
+
+.check-card__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.check-card__name {
+  font-size: var(--text-base);
+  font-weight: 650;
+}
+
+.check-card__spacer {
+  flex: 1;
+}
+
+.check-card__caliber {
+  margin-top: var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--ink-soft);
+  line-height: 1.6;
+}
+
+.check-card__meta {
+  margin-top: var(--space-3);
+}
+
+/* ── 执行结果 ── */
+
+.run {
+  margin-top: var(--space-3);
+  padding: var(--space-3);
+  border-radius: var(--radius);
+  background: var(--surface-sunk);
+}
+
+.run__facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: var(--space-3);
+}
+
+.run__fact {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.run__label {
+  font-size: var(--text-xs);
+  letter-spacing: var(--track-label);
   color: var(--ink-faint);
 }
 
-.run-result {
-  margin-top: var(--sp-3);
-  border: 1px solid var(--line);
-  border-left: 2px solid var(--line-strong);
-  border-radius: var(--radius);
-  background: var(--surface);
-  padding: var(--sp-3);
-}
-
-.run-result__head {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  margin-bottom: var(--sp-2);
-}
-
-.run-result__name {
-  font-weight: 550;
+.run__value {
   font-size: var(--text-sm);
+  color: var(--ink);
+  overflow-wrap: anywhere;
 }
 
-.run-result__spacer { flex: 1; }
-
-.run-result__facts {
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: 2px var(--sp-3);
-  margin: 0 0 var(--sp-2);
+.run__why {
+  margin-top: var(--space-3);
   font-size: var(--text-sm);
+  color: var(--ink-soft);
 }
 
-.run-result__facts dt { color: var(--ink-faint); }
-.run-result__facts dd { margin: 0; }
+.run__why b {
+  margin-right: var(--space-2);
+  color: var(--ink);
+  font-weight: 600;
+}
 
-.run-result__sql summary {
+.run__anomaly {
+  margin-top: var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--fail-ink);
+}
+
+.run__sql {
+  margin-top: var(--space-3);
+}
+
+.run__sql summary {
   font-size: var(--text-xs);
-  color: var(--accent);
+  color: var(--ink-soft);
   cursor: pointer;
 }
 
-.run-result__sql pre {
-  margin-top: var(--sp-2);
-  max-height: 220px;
+.run__sql pre {
+  margin-top: var(--space-2);
+  max-height: 200px;
 }
 
-.btn {
-  border: 1px solid var(--line-strong);
-  background: var(--surface);
-  color: var(--ink);
-  padding: 3px 12px;
-  border-radius: 2px;
-  font-size: var(--text-sm);
-}
-
-.btn:hover { background: var(--surface-sunk); }
-
-.link {
-  border: none;
-  background: none;
-  padding: 0;
-  color: var(--accent);
-  font-size: var(--text-sm);
-}
-
-.link:hover:not(:disabled) { text-decoration: underline; }
-.link:disabled { opacity: 0.5; cursor: not-allowed; }
+/* ── 空态 ── */
 
 .empty {
-  padding: var(--sp-7) var(--sp-5);
+  padding: var(--space-6) var(--space-5);
   border: 1px dashed var(--line-strong);
   border-radius: var(--radius-lg);
   text-align: center;
+  background: var(--surface);
 }
 
-.empty__title { font-weight: 550; margin-bottom: var(--sp-1); }
+.empty__title {
+  font-weight: 650;
+  margin-bottom: var(--space-2);
+}
 
 .empty__hint {
   font-size: var(--text-sm);
-  color: var(--ink-faint);
-  max-width: 48ch;
+  color: var(--ink-soft);
+  max-width: 52ch;
   margin: 0 auto;
+  line-height: 1.65;
 }
 </style>

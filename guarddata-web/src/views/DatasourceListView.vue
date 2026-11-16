@@ -7,7 +7,7 @@
  * 列表里没有密码字段（后端 DTO 里就没有），只有「已配置」。
  * 编辑时密码留空 = 不改，与后端的三态语义对齐。
  */
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import {
   createDatasource,
   deleteDatasource,
@@ -20,10 +20,24 @@ import type { ConnectionTestResult, Datasource, DatasourceSaveRequest } from '..
 import AsyncBlock from '../components/AsyncBlock.vue'
 import DataTable from '../components/DataTable.vue'
 import PageHeader from '../components/PageHeader.vue'
+import SearchBar from '../components/SearchBar.vue'
 
-const datasources = ref<Datasource[]>([])
+const allDatasources = ref<Datasource[]>([])
 const loading = ref(true)
 const error = ref<unknown>(null)
+const query = ref('')
+
+/** 搜索：名称、类型、连接串、用户名都能命中——人找数据源时记得哪一个都不一定。 */
+const datasources = computed<Datasource[]>(() => {
+  const q = query.value.trim().toLowerCase()
+  if (!q) return allDatasources.value
+  return allDatasources.value.filter((d) =>
+    d.name.toLowerCase().includes(q)
+    || d.dbType.toLowerCase().includes(q)
+    || d.url.toLowerCase().includes(q)
+    || (d.username ?? '').toLowerCase().includes(q),
+  )
+})
 
 const editing = ref<number | null>(null)  // null = 新建
 const showForm = ref(false)
@@ -47,7 +61,7 @@ async function load() {
   loading.value = true
   error.value = null
   try {
-    datasources.value = await listDatasources()
+    allDatasources.value = await listDatasources()
   } catch (e) {
     error.value = e
   } finally {
@@ -136,13 +150,22 @@ async function remove(d: Datasource) {
   <PageHeader
     title="数据源"
     description="被监控的数据库。密码使用 AES-GCM 加密存储，保存后连密文都不回显。"
-  >
-    <template #actions>
-      <button class="btn" @click="openCreate">新增数据源</button>
-    </template>
-  </PageHeader>
+  />
 
-  <p v-if="notice" class="notice">{{ notice }}</p>
+  <p v-if="notice" class="note note-danger">{{ notice }}</p>
+
+  <SearchBar
+    v-model="query"
+    placeholder="搜索名称、类型、连接串或用户名…"
+    :filtered="datasources.length"
+    :total="allDatasources.length"
+  >
+    <template #filters>
+      <button class="btn btn-primary btn-sm" type="button" @click="openCreate">
+        新增数据源
+      </button>
+    </template>
+  </SearchBar>
 
   <!-- 表单：作为抽屉出现在列表上方，而不是弹窗。弹窗会遮住列表，
        而配置数据源时经常要对照现有配置 -->
@@ -220,9 +243,9 @@ async function remove(d: Datasource) {
           <th style="width: 150px">名称</th>
           <th style="width: 100px">类型</th>
           <th>连接</th>
-          <th style="width: 74px">密码</th>
-          <th style="width: 66px">启用</th>
-          <th style="width: 130px" />
+          <th style="width: 88px">密码</th>
+          <th style="width: 62px">启用</th>
+          <th style="width: 146px" class="right">操作</th>
         </tr>
       </template>
       <template #body>
@@ -234,14 +257,20 @@ async function remove(d: Datasource) {
             <span class="conn__user num">{{ d.username ?? '（无）' }}</span>
           </td>
           <td>
-            <span :class="d.hasPassword ? 'ok' : 'faint'" class="tiny">
+            <span class="state" :class="d.hasPassword ? 'state-on' : 'state-off'">
               {{ d.hasPassword ? '已配置' : '未配置' }}
             </span>
           </td>
           <td class="tiny">{{ d.enabled ? '是' : '否' }}</td>
-          <td class="actions">
-            <button class="link" @click="openEdit(d)">编辑</button>
-            <button class="link link--danger" @click="remove(d)">删除</button>
+          <td>
+            <div class="row-actions">
+              <button class="btn btn-quiet btn-sm" type="button" @click="openEdit(d)">
+                编辑
+              </button>
+              <button class="btn btn-danger btn-sm" type="button" @click="remove(d)">
+                删除
+              </button>
+            </div>
           </td>
         </tr>
       </template>
@@ -397,22 +426,11 @@ async function remove(d: Datasource) {
 
 .ok { color: var(--pass); }
 
-.actions {
+.row-actions {
   display: flex;
-  gap: var(--sp-3);
+  justify-content: flex-end;
+  gap: var(--space-2);
 }
-
-.link {
-  border: none;
-  background: none;
-  padding: 0;
-  color: var(--accent);
-  font-size: var(--text-sm);
-}
-
-.link:hover { text-decoration: underline; }
-
-.link--danger { color: var(--fail); }
 
 .btn {
   border: 1px solid var(--line-strong);
@@ -439,18 +457,20 @@ async function remove(d: Datasource) {
 .btn--quiet { color: var(--ink-soft); }
 
 .empty {
-  padding: var(--sp-7) var(--sp-5);
+  padding: var(--space-7) var(--space-5);
   border: 1px dashed var(--line-strong);
   border-radius: var(--radius-lg);
   text-align: center;
+  background: var(--surface);
 }
 
-.empty__title { font-weight: 550; margin-bottom: var(--sp-1); }
+.empty__title { font-weight: 650; margin-bottom: var(--space-2); }
 
 .empty__hint {
   font-size: var(--text-sm);
   color: var(--ink-faint);
   max-width: 46ch;
   margin: 0 auto;
+  line-height: 1.65;
 }
 </style>

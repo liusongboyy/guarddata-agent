@@ -2,8 +2,17 @@
 /**
  * 事件列表。
  *
- * 默认只显示待处理（OPEN）：**打开系统时最先要看的是"有什么要处理"**，
- * 而把已解决的混进来会让列表变长、真正的待办被淹没。
+ * ## 搜索与筛选在同一行
+ *
+ * 上一版把状态筛选放在输入框外面，两者各自占一行，加上"共 N 条"
+ * 挤成了三块漂浮的控件。现在统一进一个搜索栏：
+ * 搜索框（可清空）+ 状态分段控件 + 右侧条数。
+ *
+ * ## 搜索是前端过滤
+ *
+ * 事件按状态分页取（每页 20 条），搜索只在**当前页**内过滤。
+ * 这是刻意的：跨页搜索需要服务端支持，而"我在这一页里找那条事件"
+ * 是更常见的用法。条数显示成 `M / N` 明确告诉人"这是筛出来的"。
  */
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
@@ -19,6 +28,7 @@ import AsyncBlock from '../components/AsyncBlock.vue'
 import DataTable from '../components/DataTable.vue'
 import PageHeader from '../components/PageHeader.vue'
 import Pagination from '../components/Pagination.vue'
+import SearchBar from '../components/SearchBar.vue'
 import StatusBadge from '../components/StatusBadge.vue'
 
 const router = useRouter()
@@ -28,12 +38,23 @@ const loading = ref(true)
 const error = ref<unknown>(null)
 const statusFilter = ref<IncidentStatus | null>('OPEN')
 const page = ref(1)
+const query = ref('')
 
-/** 每页条数。固定 20：事件列表的行高较大，一屏放得下就是好的分页粒度。 */
 const PAGE_SIZE = 20
 
-const incidents = computed<Incident[]>(() => pageData.value?.items ?? [])
+/** 后端给的是当前页的原始数据；搜索在它上面做前端过滤。 */
+const allItems = computed<Incident[]>(() => pageData.value?.items ?? [])
 const total = computed(() => pageData.value?.total ?? 0)
+
+const incidents = computed<Incident[]>(() => {
+  const q = query.value.trim().toLowerCase()
+  if (!q) return allItems.value
+  return allItems.value.filter((i) =>
+    i.title.toLowerCase().includes(q)
+    || String(i.id).includes(q)
+    || (i.ignoreReason ?? '').toLowerCase().includes(q),
+  )
+})
 
 const FILTERS: { value: IncidentStatus | null; label: string }[] = [
   { value: 'OPEN', label: '待处理' },
@@ -55,26 +76,22 @@ async function load() {
   }
 }
 
-/**
- * 切筛选时回第一页。
- *
- * 不回的话：在第 3 页切到"已忽略"，而那个状态只有 2 条，
- * 于是打开一个空页——用户会以为"已忽略里什么都没有"。
- */
+/** 切筛选回第一页并清空搜索——旧的搜索词在新状态下大概率无意义。 */
 function pick(status: IncidentStatus | null) {
   statusFilter.value = status
   page.value = 1
+  query.value = ''
   void load()
 }
 
 function goPage(p: number) {
   page.value = p
+  query.value = ''
   void load()
 }
 
 onMounted(load)
 
-/** 事件持续时长（分钟）。人看到"持续 6 小时"比看到两个时间戳更容易判断严重性。 */
 function durationMinutes(i: Incident): number {
   const from = new Date(i.fromTs).getTime()
   const to = new Date(i.toTs).getTime()
@@ -82,15 +99,9 @@ function durationMinutes(i: Incident): number {
   return Math.max(0, (to - from) / 60000)
 }
 
-const summary = computed(() => {
-  if (loading.value || error.value) return ''
-  if (total.value === 0) {
-    return statusFilter.value === 'OPEN'
-      ? '当前没有待处理的事件'
-      : '这个筛选下没有事件'
-  }
-  return ''
-})
+function open(id: number) {
+  void router.push({ name: 'incident-detail', params: { id } })
+}
 </script>
 
 <template>
@@ -99,46 +110,45 @@ const summary = computed(() => {
     description="需要人处理的数据质量问题。同一张表的多个指标在时间窗内同时异常时合并为一个事件。"
   />
 
-  <div class="filters" role="group" aria-label="按状态筛选">
-    <button
-      v-for="f in FILTERS"
-      :key="String(f.value)"
-      type="button"
-      class="chip"
-      :class="{ 'chip--on': statusFilter === f.value }"
-      :aria-pressed="statusFilter === f.value"
-      @click="pick(f.value)"
-    >
-      {{ f.label }}
-    </button>
-    <span class="filters__spacer" />
-    <span v-if="summary" class="filters__summary">{{ summary }}</span>
-  </div>
+  <SearchBar
+    v-model="query"
+    placeholder="搜索事件标题、编号或忽略原因…"
+    :filtered="incidents.length"
+    :total="allItems.length"
+  >
+    <template #filters>
+      <div class="seg" role="group" aria-label="按状态筛选">
+        <button
+          v-for="f in FILTERS"
+          :key="String(f.value)"
+          type="button"
+          class="seg__item"
+          :class="{ 'seg__item--on': statusFilter === f.value }"
+          :aria-pressed="statusFilter === f.value"
+          @click="pick(f.value)"
+        >
+          {{ f.label }}
+        </button>
+      </div>
+    </template>
+  </SearchBar>
 
   <AsyncBlock :loading="loading" :error="error" @retry="load">
     <DataTable v-if="incidents.length > 0" interactive>
       <template #head>
         <tr>
-          <th style="width: 76px">严重度</th>
+          <th style="width: 80px">严重度</th>
           <th style="width: 88px">状态</th>
           <th>事件</th>
-          <th style="width: 68px" class="right">异常数</th>
-          <th style="width: 118px">起始</th>
-          <th style="width: 84px">持续</th>
+          <th style="width: 68px" class="right">异常</th>
+          <th style="width: 168px">起始</th>
+          <th style="width: 104px">持续</th>
         </tr>
       </template>
       <template #body>
-        <tr
-          v-for="i in incidents"
-          :key="i.id"
-          @click="router.push({ name: 'incident-detail', params: { id: i.id } })"
-        >
-          <td>
-            <StatusBadge :style="severityStyle(i.severity)" size="sm" />
-          </td>
-          <td>
-            <StatusBadge :style="incidentStyle(i.status)" size="sm" />
-          </td>
+        <tr v-for="i in incidents" :key="i.id" @click="open(i.id)">
+          <td><StatusBadge :style="severityStyle(i.severity)" size="sm" dot /></td>
+          <td><StatusBadge :style="incidentStyle(i.status)" size="sm" /></td>
           <td>
             <span class="title">{{ i.title }}</span>
             <span v-if="i.ignoreReason" class="ignore-reason">
@@ -146,20 +156,29 @@ const summary = computed(() => {
             </span>
           </td>
           <td class="num right">{{ i.anomalyCount }}</td>
-          <td class="num faint">{{ formatTime(i.fromTs) }}</td>
-          <td class="num faint">
+          <td class="num faint time-cell">{{ formatTime(i.fromTs) }}</td>
+          <td class="num faint duration-cell">
             {{ durationMinutes(i) > 0 ? humanizeDuration(durationMinutes(i)) : '单点' }}
           </td>
         </tr>
       </template>
     </DataTable>
 
+    <!-- 有数据但筛不出来：说清是搜索没命中，而不是"没有事件" -->
+    <div v-else-if="!loading && allItems.length > 0" class="empty">
+      <p class="empty__title">没有匹配「{{ query }}」的事件</p>
+      <p class="empty__hint">搜索只在当前页内进行。清空搜索词，或翻到其它页再试。</p>
+    </div>
+
     <div v-else-if="!loading" class="empty">
-      <p class="empty__title">没有事件</p>
+      <p class="empty__title">
+        {{ statusFilter === 'OPEN' ? '当前没有待处理的事件' : '这个筛选下没有事件' }}
+      </p>
       <p class="empty__hint">
         事件由检查执行产生。若还没有任何事件，先确认「检查」页里的检查已经跑过。
       </p>
     </div>
+
     <Pagination
       v-if="total > 0"
       :page="page"
@@ -172,48 +191,56 @@ const summary = computed(() => {
 </template>
 
 <style scoped>
-.filters {
+/* 状态筛选做成分段控件，与顶栏导航同一套观感 */
+.seg {
   display: flex;
-  align-items: center;
-  gap: var(--sp-1);
-  margin-bottom: var(--sp-3);
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunk);
 }
 
-.filters__spacer {
-  flex: 1;
-}
-
-.filters__summary {
-  font-size: var(--text-sm);
-  color: var(--ink-faint);
-}
-
-.chip {
-  border: 1px solid var(--line);
-  background: var(--surface);
+.seg__item {
+  padding: 4px 11px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
   color: var(--ink-soft);
-  padding: 3px 11px;
-  border-radius: 999px;
-  font-size: var(--text-sm);
-  transition: all var(--dur-fast) var(--ease);
+  font-size: 12px;
+  font-weight: 550;
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
 }
 
-.chip:hover {
-  border-color: var(--line-strong);
+.seg__item:hover {
   color: var(--ink);
 }
 
-.chip--on {
-  background: var(--ink);
-  border-color: var(--ink);
-  color: var(--paper);
-  font-weight: 550;
+.seg__item--on {
+  background: var(--surface);
+  color: var(--accent-deep);
+  font-weight: 650;
+  box-shadow: var(--shadow-sm);
 }
 
 .title {
   display: block;
   color: var(--ink);
   font-weight: 500;
+}
+
+/* 时间戳放不进一行时换行，而不是截断成「2026-11-15 05...」—— 
+   省略号把最关键的小时分钟吃掉了 */
+.time-cell {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+
+.duration-cell {
+  white-space: nowrap;
 }
 
 .ignore-reason {
@@ -223,32 +250,24 @@ const summary = computed(() => {
   margin-top: 1px;
 }
 
-/* 数字列右对齐。**表头与单元格都要右对齐**——
-   只对齐单元格会让表头偏左，看起来像两列错位。
-   用 :deep 是因为 th/td 在 DataTable 里，scoped 属性不会穿透子组件内部
-   （插槽内容虽然带父作用域 id，但 th 本身来自父模板——这里显式处理更稳妥）。 */
-.right,
-:deep(th.right),
-:deep(td.right) {
-  text-align: right;
-}
-
 .empty {
-  padding: var(--sp-7) var(--sp-5);
+  padding: var(--space-7) var(--space-5);
   border: 1px dashed var(--line-strong);
   border-radius: var(--radius-lg);
   text-align: center;
+  background: var(--surface);
 }
 
 .empty__title {
-  font-weight: 550;
-  margin-bottom: var(--sp-1);
+  font-weight: 650;
+  margin-bottom: var(--space-2);
 }
 
 .empty__hint {
   font-size: var(--text-sm);
   color: var(--ink-faint);
-  max-width: 46ch;
+  max-width: 48ch;
   margin: 0 auto;
+  line-height: 1.65;
 }
 </style>

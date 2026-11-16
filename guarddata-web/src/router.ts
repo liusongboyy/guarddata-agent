@@ -15,8 +15,6 @@ export interface NavItem {
   name: string
   path: string
   label: string
-  /** 导航项下的一行说明。空则不显示。 */
-  hint?: string
   /** 进入需要的权限码。undefined 表示只要求登录。 */
   permission?: string
 }
@@ -26,21 +24,18 @@ export const NAV_ITEMS: readonly NavItem[] = [
     name: 'datasources',
     path: '/datasources',
     label: '数据源',
-    hint: '连接与凭据',
     permission: 'guard.admin.datasources',
   },
   {
     name: 'checks',
     path: '/checks',
     label: '检查',
-    hint: '监控配置与手工触发',
     permission: 'guard.admin.checks',
   },
   {
     name: 'incidents',
     path: '/incidents',
     label: '事件',
-    hint: '异常与处理',
     permission: 'guard.alert.view',
   },
 ]

@@ -9,6 +9,7 @@ import type {
   ConnectionTestResult,
   Datasource,
   DatasourceSaveRequest,
+  GuardTable,
   Incident,
   IncidentDetail,
   Page,
@@ -37,6 +38,14 @@ export const deleteDatasource = (id: number) =>
 /** 测试连接。接受**未保存的表单内容**，不是 id。 */
 export const testConnection = (req: DatasourceSaveRequest) =>
   post<ConnectionTestResult>(`${BASE}/admin/datasources/test`, req)
+
+// ── 接入的表 ──
+
+/** 列出接入的表。检查页的入口——没有它人不知道该填哪个表 id。 */
+export const listTables = (datasourceId?: number | null) => {
+  const q = datasourceId ? `?datasourceId=${datasourceId}` : ''
+  return get<GuardTable[]>(`${BASE}/admin/tables${q}`)
+}
 
 // ── 检查 ──
 

@@ -1,170 +1,156 @@
-/* ═══════════════════════════════════════════════════════════════
- * 设计令牌
+/* ═══════════════ 设计令牌 ═══════════════
  *
- * 方向：**仪表盘读数**。暖纸底、发丝线、等宽数字。
+ * 方向：**终端质感**。暖白底、等宽字体、近黑作为"强"元素。
+ * 整站单色——层级靠明度差，不靠色相。小圆角、克制的边框。
  *
  * 三条原则：
- *   1. **颜色只承载语义**。红=FAIL、琥珀=WARN、灰=监控失效（不是红！）、
- *      石板=积累基线、绿=PASS。没有装饰性彩色。需求 A6 明确要求：
- *      「监控失效」必须看起来与「数据异常」不同——灰色而非红色，
- *      因为前者是"我们看不见"，后者是"数据坏了"，人的下一步动作完全不同。
- *   2. **数字全部等宽**。数据工具的读者要比对数字；比例字体下
- *      "1234000" 与 "1236000" 的位数对不齐，扫一眼看不出差异。
- *   3. **层级靠明度与线，不靠阴影**。阴影会让密集表格显得模糊。
+ *   1. **没有彩色**。全部是黑、白、灰的深浅。彩色一多就变成模板味。
+ *   2. **强度靠明度差，不靠色相**。主按钮是近黑，不是彩色块。
+ *   3. **等宽字体承载性格**。中文由系统字体回退，拉丁字母与数字走等宽——
+ *      这是数据工具该有的样子。
  *
- * 所有值集中在 :root，改这里即改全站。深色模式在同一份令牌上重定义。
- * ═══════════════════════════════════════════════════════════════ */
+ * 令牌全部集中在 :root，改这里就等于改整站。
+ */
 
 :root {
-  /* ── 基底 ── */
-  --paper:        hsl(40 20% 98%);     /* 页面底，暖白 */
-  --surface:      hsl(0 0% 100%);      /* 卡片 */
-  --surface-sunk: hsl(40 12% 96%);     /* 凹陷：表头、代码块、输入框 */
+  /* ── 色彩 ── */
+  --paper:        hsl(0 20% 99%);    /* 页面底，暖白（不是冷灰蓝） */
+  --surface:      hsl(0 0% 100%);    /* 卡片、弹窗 */
+  --surface-sunk: hsl(0 8% 97%);     /* 凹陷区：表头、输入框、次级块 */
 
-  /* ── 文字 ── */
-  --ink:          hsl(30 8% 12%);      /* 正文与标题 */
-  --ink-soft:     hsl(30 4% 38%);      /* 次要 */
-  --ink-faint:    hsl(30 3% 58%);      /* 提示、占位 */
+  --ink:          hsl(0 5% 12%);     /* 正文与标题，近黑 */
+  --ink-soft:     hsl(0 1% 39%);     /* 次要文字 */
+  --ink-faint:    hsl(30 2% 62%);    /* 提示、占位、表头 */
 
-  /* ── 线 ── */
-  --line:         hsl(35 10% 88%);
-  --line-strong:  hsl(35 8% 76%);
+  --line:         hsl(30 2% 87%);    /* 分隔线、卡片描边 */
+  --line-strong:  hsl(30 3% 74%);    /* 输入框边界 */
 
-  /* ── 交互（唯一的结构色）── */
-  --accent:       hsl(230 42% 32%);    /* 深靛：链接、焦点圈 */
-  --accent-soft:  hsl(230 40% 95%);
+  /* 强调色**就是近黑**——整站单色，靠明度差建立层级。
+   * 曾经用过淡黄绿，实看太跳：它当文字色看不见，当底色又抢眼。
+   * 三个变量保留原名，避免调用方大改。 */
+  --accent:       hsl(0 5% 12%);
+  --accent-2:     hsl(0 5% 12%);     /* 保留变量以免调用方报错：不再有渐变 */
+  --accent-deep:  hsl(0 5% 12%);     /* 强调文字 */
+  --accent-soft:  hsl(0 6% 95%);     /* 选中/悬停底：中性浅灰 */
 
-  /* ── 语义 · 判定状态 ──
-   * 这四组是全站唯一允许出现的彩色。
-   * 一组 = 前景 + 底色 + 描边，保证在浅底与深底都成立。 */
-  --fail:         hsl(2 68% 44%);
-  --fail-soft:    hsl(2 70% 96%);
-  --fail-line:    hsl(2 60% 82%);
+  /* 主操作是一块近黑，不是彩色块 */
+  --gradient-accent: hsl(0 5% 12%);
 
-  --warn:         hsl(28 82% 40%);
-  --warn-soft:    hsl(36 90% 95%);
-  --warn-line:    hsl(32 70% 78%);
+  --off-soft:     hsl(0 6% 94%);     /* 停用态、中性胶囊 */
 
-  --pass:         hsl(150 52% 30%);
-  --pass-soft:    hsl(150 45% 95%);
-  --pass-line:    hsl(150 35% 80%);
+  --ok:           #12b76a;
+  --ok-soft:      #e8f8f0;
+  --ok-ink:       #0a8a50;
+  --warn:         #f79009;
+  --warn-soft:    #fff4e5;
+  --warn-ink:     #b54708;
+  --danger:       #d92d20;
+  --danger-soft:  #fef3f2;
+  --danger-ink:   #b42318;
 
-  /* 监控失效：**灰**，不是红。见上方原则 1 */
-  --blind:        hsl(30 5% 42%);
-  --blind-soft:   hsl(35 8% 93%);
-  --blind-line:   hsl(35 8% 78%);
+  /* ── 本产品特有的语义状态 ──
+   *
+   * chatdata 只有 ok/warn/danger 三档，而数据质量判定有六种状态，
+   * 且其中两种**不能**用 danger 表示：
+   *
+   *   ERROR（监控失效）→ blind 灰。它是"我们看不见数据"，不是"数据坏了"。
+   *     用红色会让人去查数据问题，而真实原因是连不上库——下一步动作完全不同
+   *   OBSERVING（积累基线）→ 中性蓝。它既不是好消息也不是坏消息
+   *
+   * 这两条是需求 A6 明确要求的，抄 chatdata 的调色板抄不过来。 */
+  --fail:         var(--danger);
+  --fail-soft:    var(--danger-soft);
+  --fail-ink:     var(--danger-ink);
 
-  /* 积累基线 / 不判定 */
-  --observe:      hsl(215 40% 42%);
-  --observe-soft: hsl(215 50% 96%);
-  --observe-line: hsl(215 40% 84%);
+  --pass:         var(--ok);
+  --pass-soft:    var(--ok-soft);
+  --pass-ink:     var(--ok-ink);
+
+  --blind:        hsl(30 4% 42%);
+  --blind-soft:   hsl(35 8% 94%);
+  --blind-ink:    hsl(30 5% 30%);
+
+  --observe:      hsl(226 38% 44%);
+  --observe-soft: hsl(226 45% 96%);
+  --observe-ink:  hsl(226 42% 32%);
+
+  --warn-2:       var(--warn);
+  --warn-2-soft:  var(--warn-soft);
+  --warn-2-ink:   var(--warn-ink);
+
+  /* 动画延迟变量（chatdata 的 global 用到了） */
+  --reveal-delay: 0ms;
 
   /* ── 字体 ──
-   * 中文回退到系统黑体，拉丁与数字走等宽。顺序不能反：
-   * CJK 字体放前面会让所有拉丁字母也变成系统黑体。 */
-  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
-             "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+   * 拉丁字母与数字走等宽（性格），中文回退到系统黑体（可读性）。
+   * 顺序不能反：CJK 字体放前面会让所有拉丁字母也变成系统黑体。 */
+  --font-ui: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
+             "Liberation Mono", "PingFang SC", "Hiragino Sans GB",
+             "Microsoft YaHei", sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
-               "Liberation Mono", "PingFang SC", monospace;
+               "Liberation Mono", monospace;
+  --font-display: var(--font-ui);
 
-  /* 字号：数据表密度较高，基础 13.5px 而非 16px */
-  --text-xs: 11.5px;
-  --text-sm: 12.5px;
-  --text-base: 13.5px;
-  --text-md: 15px;
-  --text-lg: 19px;
-  --text-xl: 26px;
-  --text-hero: 34px;
+  /* ── 字阶 ── */
+  --text-xs:   0.75rem;
+  --text-sm:   0.8125rem;
+  --text-base: clamp(0.9375rem, 0.9rem + 0.2vw, 1rem);
+  --text-lg:   clamp(1.0625rem, 1rem + 0.3vw, 1.1875rem);
+  --text-xl:   clamp(1.25rem, 1.1rem + 0.7vw, 1.5rem);
+  --text-2xl:  clamp(1.5rem, 1.2rem + 1.4vw, 2rem);
+  --text-display: clamp(2.2rem, 1.2rem + 4vw, 2.75rem);
 
-  /* ── 间距（4 的倍数，但刻意不均匀——见设计规则「有节奏的间距」）── */
-  --sp-1: 4px;
-  --sp-2: 8px;
-  --sp-3: 12px;
-  --sp-4: 16px;
-  --sp-5: 24px;
-  --sp-6: 32px;
-  --sp-7: 48px;
-  --sp-8: 72px;
+  --track-label: 0.07em;
 
-  --radius: 3px;        /* 小圆角：仪表盘不该有卡片圆润感 */
-  --radius-lg: 5px;
+  /* ── 间距 ── */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+  --space-7: 3rem;
 
-  --dur-fast: 120ms;
-  --dur-normal: 220ms;
-  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+  /* 小圆角。终端质感来自"方"，大圆角会把气质拉回通用 SaaS */
+  --radius-sm: 4px;
+  --radius:    6px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+
+  /* ── 阴影 ──
+   * 中性灰，不用蓝紫。描边负责"立住"，投影只负责层次。 */
+  --shadow-sm: 0 0 0 1px var(--line),
+               0 2px 8px rgba(0, 0, 0, 0.03);
+  --shadow:    0 0 0 1px var(--line),
+               0 8px 24px rgba(0, 0, 0, 0.05);
+  --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.18);
+
+  /* ── 动效 ── */
+  --duration-fast:   120ms;
+  --duration:        200ms;
+  --duration-slow:   320ms;
+  --ease-out:        cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in-out:     cubic-bezier(0.65, 0, 0.35, 1);
+
+  /* 焦点环：近黑细边 + 中性浅灰光晕。可见性靠那条边，光晕只负责"有反应"。 */
+  --focus-ring: 0 0 0 1px var(--ink), 0 0 0 4px rgba(0, 0, 0, 0.10);
 }
 
-/* 深色：把明度关系整体翻过来，语义色各自提亮以保证对比度 */
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light']) {
-    --paper:        hsl(30 8% 8%);
-    --surface:      hsl(30 7% 11%);
-    --surface-sunk: hsl(30 6% 15%);
-
-    --ink:          hsl(40 15% 92%);
-    --ink-soft:     hsl(40 8% 68%);
-    --ink-faint:    hsl(40 6% 48%);
-
-    --line:         hsl(30 6% 20%);
-    --line-strong:  hsl(30 6% 32%);
-
-    --accent:       hsl(230 60% 72%);
-    --accent-soft:  hsl(230 30% 20%);
-
-    --fail:         hsl(2 70% 66%);
-    --fail-soft:    hsl(2 40% 17%);
-    --fail-line:    hsl(2 40% 32%);
-
-    --warn:         hsl(32 80% 62%);
-    --warn-soft:    hsl(30 40% 16%);
-    --warn-line:    hsl(30 40% 30%);
-
-    --pass:         hsl(150 45% 58%);
-    --pass-soft:    hsl(150 30% 15%);
-    --pass-line:    hsl(150 25% 28%);
-
-    --blind:        hsl(35 8% 62%);
-    --blind-soft:   hsl(35 6% 18%);
-    --blind-line:   hsl(35 6% 30%);
-
-    --observe:      hsl(215 55% 68%);
-    --observe-soft: hsl(215 30% 17%);
-    --observe-line: hsl(215 30% 32%);
+/* 尊重系统的减弱动效设置。 */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-fast: 1ms;
+    --duration: 1ms;
+    --duration-slow: 1ms;
   }
-}
 
-:root[data-theme='dark'] {
-  --paper:        hsl(30 8% 8%);
-  --surface:      hsl(30 7% 11%);
-  --surface-sunk: hsl(30 6% 15%);
-
-  --ink:          hsl(40 15% 92%);
-  --ink-soft:     hsl(40 8% 68%);
-  --ink-faint:    hsl(40 6% 48%);
-
-  --line:         hsl(30 6% 20%);
-  --line-strong:  hsl(30 6% 32%);
-
-  --accent:       hsl(230 60% 72%);
-  --accent-soft:  hsl(230 30% 20%);
-
-  --fail:         hsl(2 70% 66%);
-  --fail-soft:    hsl(2 40% 17%);
-  --fail-line:    hsl(2 40% 32%);
-
-  --warn:         hsl(32 80% 62%);
-  --warn-soft:    hsl(30 40% 16%);
-  --warn-line:    hsl(30 40% 30%);
-
-  --pass:         hsl(150 45% 58%);
-  --pass-soft:    hsl(150 30% 15%);
-  --pass-line:    hsl(150 25% 28%);
-
-  --blind:        hsl(35 8% 62%);
-  --blind-soft:   hsl(35 6% 18%);
-  --blind-line:   hsl(35 6% 30%);
-
-  --observe:      hsl(215 55% 68%);
-  --observe-soft: hsl(215 30% 17%);
-  --observe-line: hsl(215 30% 32%);
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+    scroll-behavior: auto !important;
+  }
 }

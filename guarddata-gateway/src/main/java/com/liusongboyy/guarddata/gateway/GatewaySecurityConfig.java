@@ -35,7 +35,18 @@ public class GatewaySecurityConfig {
                         // 会话状态查询必须放行：未登录时它返回 401 **JSON**，
                         // 而前端要靠这个 JSON 判断"该显示登录页"。
                         // 若要求认证，用户拿到的是重定向而不是可读的响应
-                        .pathMatchers("/bff/me").permitAll()
+                        .pathMatchers("/bff/me", "/bff/logout").permitAll()
+                        // **整个前端都必须放行。**
+                        //
+                        // 不放行的表现是**登录页自己也进不去**：
+                        // 未登录 → 网关 302 到 /login → 登录成功 302 到 /app/incidents
+                        // → 若 /app/** 要求认证而会话又刚建立/刚清掉，就会在两个
+                        // 重定向之间打转，浏览器最后停在一个空白页上。
+                        //
+                        // 前端产物没有秘密（源码都在浏览器里）；真正的保护在
+                        // /api/** 上——每个数据请求仍要令牌。这也与 service 侧一致：
+                        // 那边同样放行 /app/**，只有 /api/** 要求认证。
+                        .pathMatchers("/app/**", "/app").permitAll()
                         .anyExchange().authenticated())
                 // 未登录的页面请求跳登录；API 请求返回 401
                 .exceptionHandling(e -> e.authenticationEntryPoint(
