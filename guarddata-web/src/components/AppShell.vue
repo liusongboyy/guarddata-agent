@@ -18,6 +18,9 @@ import UserMenu from './UserMenu.vue'
 
 const route = useRoute()
 
+/** 登录页不套顶栏——它是全屏的。 */
+const bare = computed(() => route.name === 'login')
+
 const activeName = computed(() => {
   // 详情页 (/incidents/1) 应让"事件"高亮，而不是什么都不亮
   const name = route.name as string | undefined
@@ -30,7 +33,9 @@ const account = computed(() => currentUser.value?.subject ?? '')
 </script>
 
 <template>
-  <div class="shell">
+  <!-- 登录页是全屏的：不套顶栏。未登录的人看到导航会以为自己已经进来了 -->
+  <slot v-if="bare" />
+  <div v-else class="shell">
     <header class="topbar">
       <div class="brand">
         <span class="logo" aria-hidden="true">质</span>

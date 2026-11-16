@@ -306,7 +306,7 @@ function anomalyTitle(a: Anomaly): string {
   margin-bottom: var(--sp-3);
   background: var(--accent-soft);
   border: 1px solid var(--line);
-  border-radius: 2px;
+  border-radius: var(--radius-sm);
   font-size: var(--text-sm);
 }
 
@@ -401,7 +401,7 @@ function anomalyTitle(a: Anomaly): string {
   color: var(--ink-soft);
   padding: var(--sp-3);
   background: var(--surface-sunk);
-  border-radius: 2px;
+  border-radius: var(--radius-sm);
   line-height: 1.6;
 }
 
@@ -482,29 +482,9 @@ function anomalyTitle(a: Anomaly): string {
   margin: 0;
 }
 
-.btn {
-  border: 1px solid var(--line-strong);
-  background: var(--surface);
-  color: var(--ink);
-  padding: 3px 12px;
-  border-radius: 2px;
-  font-size: var(--text-sm);
-  transition: all var(--dur-fast) var(--ease);
-}
 
-.btn:hover:not(:disabled) {
-  background: var(--surface-sunk);
-  border-color: var(--ink-faint);
-}
 
-.btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
 
-.btn--quiet {
-  color: var(--ink-soft);
-}
 
 .back-row {
   margin-top: var(--sp-5);

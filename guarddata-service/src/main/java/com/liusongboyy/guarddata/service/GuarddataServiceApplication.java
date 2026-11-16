@@ -27,7 +27,8 @@ import org.springframework.scheduling.annotation.EnableScheduling;
         "com.liusongboyy.guarddata.service.datasource",
         "com.liusongboyy.guarddata.service.check",
         "com.liusongboyy.guarddata.service.incident",
-        "com.liusongboyy.guarddata.service.attribution"
+        "com.liusongboyy.guarddata.service.attribution",
+        "com.liusongboyy.guarddata.service.onboard"
 })
 public class GuarddataServiceApplication {
 

@@ -67,6 +67,26 @@ public final class ColumnProfiler {
     public List<ColumnProfile> profile(String datasourceId, String schema, String table,
                                        String timeColumn, java.time.LocalDate targetDay,
                                        List<ColumnSpec> columns) {
+        return profileRange(datasourceId, schema, table, timeColumn,
+                targetDay, targetDay, columns);
+    }
+
+    /**
+     * 按**时间范围**画像。
+     *
+     * <h2>为什么需要范围而不是单日</h2>
+     *
+     * <p>日增量表一天只有几千行时，{@code region} 这类列在单日内近乎全唯一
+     * （100 条记录覆盖 40 个区域），去重率 40% — 而跨一周看是 5%。
+     * 两者的维度候选结论完全相反，而单日画像给出的是错的那个。
+     *
+     * @param fromDay 起始日（含）；null 且有 timeColumn 时报错
+     * @param toDay   结束日（含）
+     */
+    public List<ColumnProfile> profileRange(String datasourceId, String schema, String table,
+                                            String timeColumn, java.time.LocalDate fromDay,
+                                            java.time.LocalDate toDay,
+                                            List<ColumnSpec> columns) {
         if (table == null || table.isBlank()) {
             throw new IllegalArgumentException("表名不能为空");
         }
@@ -74,7 +94,7 @@ public final class ColumnProfiler {
             return List.of();
         }
 
-        RenderedSql sql = render(dialect, schema, table, timeColumn, targetDay, columns);
+        RenderedSql sql = render(dialect, schema, table, timeColumn, fromDay, toDay, columns);
         QueryResult result;
         try {
             result = executor.execute(datasourceId, sql).result();
@@ -124,7 +144,8 @@ public final class ColumnProfiler {
      * 手写的 fake executor 永远不会暴露它。
      */
     RenderedSql render(SqlDialect dialect, String schema, String table, String timeColumn,
-                       java.time.LocalDate targetDay, List<ColumnSpec> columns) {
+                       java.time.LocalDate fromDay, java.time.LocalDate toDay,
+                       List<ColumnSpec> columns) {
         StringBuilder sql = new StringBuilder("SELECT COUNT(*)");
         for (int i = 0; i < columns.size(); i++) {
             String col = dialect.quoteIdentifier(columns.get(i).name());
@@ -139,14 +160,15 @@ public final class ColumnProfiler {
         List<Object> params = new ArrayList<>(2);
         boolean hasTime = timeColumn != null && !timeColumn.isBlank();
         if (hasTime) {
-            if (targetDay == null) {
+            if (fromDay == null || toDay == null) {
                 throw new IllegalArgumentException(
-                        "声明了时间列就必须给出目标分区——否则会退化成全表扫描");
+                        "声明了时间列就必须给出时间范围——否则会退化成全表扫描");
             }
             String col = dialect.quoteIdentifier(timeColumn);
+            // 左闭右开：与检查执行的时间条件同一判据
             sql.append(" WHERE ").append(col).append(" >= ? AND ").append(col).append(" < ?");
-            params.add(targetDay.toString());
-            params.add(targetDay.plusDays(1).toString());
+            params.add(fromDay.toString());
+            params.add(toDay.plusDays(1).toString());
         }
         return new RenderedSql(sql.toString(), params);
     }

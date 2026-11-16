@@ -11,6 +11,9 @@ import type {
   DatasourceSaveRequest,
   GuardTable,
   Incident,
+  MetaTable,
+  OnboardCommit,
+  OnboardPreview,
   IncidentDetail,
   Page,
   RunResult,
@@ -46,6 +49,31 @@ export const listTables = (datasourceId?: number | null) => {
   const q = datasourceId ? `?datasourceId=${datasourceId}` : ''
   return get<GuardTable[]>(`${BASE}/admin/tables${q}`)
 }
+
+// ── 接入向导 ──
+
+/** 数据源里可接入的表（已排除接入过的）。 */
+export const listOnboardTables = (datasourceId: number) =>
+  get<MetaTable[]>(`${BASE}/admin/onboard/tables?datasourceId=${datasourceId}`)
+
+/** 画像预览。**会真扫一次业务库**，不落库。 */
+export const previewOnboard = (params: {
+  datasourceId: number
+  schema?: string | null
+  table: string
+  timeColumn?: string | null
+  targetDay?: string | null
+}) => {
+  const q = new URLSearchParams({ datasourceId: String(params.datasourceId), table: params.table })
+  if (params.schema) q.set('schema', params.schema)
+  if (params.timeColumn) q.set('timeColumn', params.timeColumn)
+  if (params.targetDay) q.set('targetDay', params.targetDay)
+  return get<OnboardPreview>(`${BASE}/admin/onboard/preview?${q}`)
+}
+
+/** 落库：接入表 + 列快照 + 勾选的检查。 */
+export const commitOnboard = (req: OnboardCommit) =>
+  post<number>(`${BASE}/admin/onboard`, req)
 
 // ── 检查 ──
 

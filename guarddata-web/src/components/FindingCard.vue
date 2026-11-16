@@ -86,7 +86,7 @@ const hasEvidence = computed(() =>
   background: var(--surface-sunk);
   border: 1px solid var(--line);
   padding: 0 4px;
-  border-radius: 2px;
+  border-radius: var(--radius-sm);
 }
 
 .finding__layer-name {
@@ -133,7 +133,7 @@ const hasEvidence = computed(() =>
   margin: var(--sp-2) 0 0;
   padding: var(--sp-2) var(--sp-3);
   background: var(--surface-sunk);
-  border-radius: 2px;
+  border-radius: var(--radius-sm);
   font-size: var(--text-sm);
 }
 

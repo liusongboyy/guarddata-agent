@@ -132,7 +132,7 @@ function go(p: number) {
   height: 26px;
   padding: 0 6px;
   border: 1px solid var(--line);
-  border-radius: 2px;
+  border-radius: var(--radius-sm);
   background: var(--surface);
   color: var(--ink-soft);
   font-size: var(--text-sm);

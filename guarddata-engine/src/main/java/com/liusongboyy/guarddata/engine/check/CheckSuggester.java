@@ -178,6 +178,12 @@ public final class CheckSuggester {
         if (c.primaryKey() || c.blobLike()) {
             return null;
         }
+        // **数值列不做枚举检查。** 金额、数量这类列的"取值集合"没有业务含义：
+        // 今天是 {100,200,300}，明天多一笔 {100,200,300,400} 是正常业务，
+        // 而检查会把它报成"枚举值集合发生变化"。枚举适用于状态、类型、渠道这类离散标签。
+        if (isNumeric(c.dataType())) {
+            return null;
+        }
         if (!c.profiled()) {
             return null;
         }
@@ -193,6 +199,17 @@ public final class CheckSuggester {
                         .formatted(c.column()),
                 DetectionSpec.defaults(),
                 null);
+    }
+
+    /** 数值类型。这些列的"枚举"没有业务含义。 */
+    static boolean isNumeric(String dataType) {
+        if (dataType == null || dataType.isBlank()) {
+            return false;
+        }
+        String t = dataType.toLowerCase(java.util.Locale.ROOT);
+        return t.contains("int") || t.contains("decimal") || t.contains("numeric")
+                || t.contains("float") || t.contains("double") || t.contains("real")
+                || t.contains("bigint") || t.contains("smallint") || t.contains("tinyint");
     }
 
     private static String timeRangeCaliber(TableProfile table, String what) {

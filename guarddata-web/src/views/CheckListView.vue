@@ -42,7 +42,6 @@ const checksError = ref<unknown>(null)
 const busyId = ref<number | null>(null)
 const notice = ref('')
 const lastRuns = ref<Record<number, RunResult>>({})
-const showCreateHint = ref(false)
 
 // ── 搜索与分页 ──
 const query = ref('')
@@ -89,11 +88,13 @@ async function loadTables() {
   tablesError.value = null
   try {
     tables.value = await listTables()
-    // 自动选中第一张有检查的表：人打开页面想看的是"有什么在跑"，
-    // 而不是先做一次选择
+    // 自动选中**检查最多的那张表**：人打开页面想看的是"有什么在跑"，
+    // 而不是先做一次选择。选检查最多的而不是第一张——
+    // 第一张可能是接入时顺手建的、根本没有检查
     if (selectedId.value == null && tables.value.length > 0) {
-      const withChecks = tables.value.find((t) => t.checkCount > 0) ?? tables.value[0]
-      await selectTable(withChecks.id)
+      const target = [...tables.value]
+          .sort((a, b) => b.checkCount - a.checkCount || a.id - b.id)[0]
+      await selectTable(target.id)
     }
   } catch (e) {
     tablesError.value = e
@@ -158,41 +159,11 @@ function tableTitle(t: GuardTable): string {
     description="每条检查是一个指标加一个判定方式。「立即执行」会真的查询一次业务库并产生指标点与判定——它不是保存，也不是连通性测试。"
   >
     <template #actions>
-      <button class="btn btn-primary" type="button" @click="showCreateHint = true">
+      <RouterLink :to="{ name: 'onboard' }" class="btn btn-primary">
         新建监控
-      </button>
+      </RouterLink>
     </template>
   </PageHeader>
-
-  <!-- 创建入口：当前版本没有接入向导，明说而不是给一个点了没反应的按钮 -->
-  <div v-if="showCreateHint" class="note create-hint">
-    <div class="create-hint__body">
-      <p class="create-hint__title">接入向导还没做好</p>
-      <p class="create-hint__text">
-        完整的「选表 → 画像 → 确认建议检查与维度 → 计划」流程在下一个迭代。
-        当前创建一条监控需要两步 SQL：先在 <code>gd_table</code> 接入表，
-        再在 <code>gd_check</code> 写检查定义。
-      </p>
-      <pre class="create-hint__sql">-- 1) 接入一张表
-INSERT INTO gd_table (datasource_id, schema_name, table_name,
-                      time_column, partition_mode, enabled)
-VALUES (1, 'biz', 'orders', 'dt', 'RANGE', 1);
-
--- 2) 加一条行数检查
-INSERT INTO gd_check (table_id, name, kind, metric_json, detect_json,
-                      caliber, severity, schedule_json, enabled, source)
-VALUES (LAST_INSERT_ID(), '表行数', 'TABLE',
-        '{&#34;type&#34;:&#34;ROW_COUNT&#34;}', '{&#34;mode&#34;:&#34;AUTO&#34;}',
-        '统计一个分区内的全部行数', 'FAIL',
-        '{&#34;cron&#34;:&#34;0 0 6 * * *&#34;,&#34;timezone&#34;:&#34;Asia/Shanghai&#34;,&#34;windowOffset&#34;:-1}', 1, 'MANUAL');</pre>
-      <p class="create-hint__note">
-        注意 cron 是 <b>6 段</b>（秒 分 时 日 月 周），不是 Unix 的 5 段。
-      </p>
-    </div>
-    <button class="create-hint__close" type="button" aria-label="关闭" @click="showCreateHint = false">
-      ×
-    </button>
-  </div>
 
   <p v-if="notice" class="note note-danger">{{ notice }}</p>
 

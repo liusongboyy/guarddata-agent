@@ -188,3 +188,85 @@ export interface GuardTable {
   enabled: boolean
   checkCount: number
 }
+
+// ── 接入向导 ──
+
+export interface MetaTable {
+  name: string
+  comment: string
+  type: string
+  schema: string
+}
+
+export interface ColumnView {
+  name: string
+  ordinal: number
+  dataType: string
+  nullable: boolean
+  primaryKey: boolean
+  comment: string | null
+  distinctCount: number | null
+  nullCount: number | null
+  totalRows: number | null
+  dimensionCandidate: boolean
+  dimensionRank: number | null
+  dimensionSelected: boolean
+}
+
+export interface TimeColumnCandidate {
+  name: string
+  dataType: string
+  distinctCount: number | null
+  note: string | null
+}
+
+export interface SuggestedCheck {
+  name: string
+  metricType: string
+  columnName: string | null
+  caliber: string
+  unit: string | null
+}
+
+export interface DimensionCandidate {
+  column: string
+  rank: number
+  cardinality: number
+  distinctRatio: number
+  reason: string
+  defaultSelected: boolean
+}
+
+export interface OnboardPreview {
+  table: string
+  schema: string | null
+  snapshot: boolean
+  previewDay: string
+  columns: ColumnView[]
+  timeColumnCandidates: TimeColumnCandidate[]
+  suggestedChecks: SuggestedCheck[]
+  dimensionCandidates: DimensionCandidate[]
+}
+
+export interface CheckDraft {
+  name: string
+  columnName: string | null
+  metricJson: string
+  detectJson: string
+  caliber: string
+  scheduleJson: string
+}
+
+export interface OnboardCommit {
+  datasourceId: number
+  schema: string | null
+  table: string
+  label: string | null
+  comment: string | null
+  timeColumn: string | null
+  snapshot: boolean
+  partitionMode: string
+  primaryKey: string | null
+  columns: ColumnView[]
+  checks: CheckDraft[]
+}

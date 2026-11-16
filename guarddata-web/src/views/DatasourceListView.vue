@@ -291,7 +291,7 @@ async function remove(d: Datasource) {
   margin-bottom: var(--sp-3);
   background: var(--accent-soft);
   border: 1px solid var(--line);
-  border-radius: 2px;
+  border-radius: var(--radius-sm);
   font-size: var(--text-sm);
 }
 
@@ -350,7 +350,7 @@ async function remove(d: Datasource) {
 
 .input {
   border: 1px solid var(--line-strong);
-  border-radius: 2px;
+  border-radius: var(--radius-sm);
   background: var(--surface);
   color: var(--ink);
   padding: 5px 8px;
@@ -371,7 +371,7 @@ async function remove(d: Datasource) {
 .test {
   margin-top: var(--sp-3);
   padding: var(--sp-2) var(--sp-3);
-  border-radius: 2px;
+  border-radius: var(--radius-sm);
   font-size: var(--text-sm);
   display: flex;
   gap: var(--sp-3);
@@ -432,29 +432,11 @@ async function remove(d: Datasource) {
   gap: var(--space-2);
 }
 
-.btn {
-  border: 1px solid var(--line-strong);
-  background: var(--surface);
-  color: var(--ink);
-  padding: 3px 12px;
-  border-radius: 2px;
-  font-size: var(--text-sm);
-}
 
-.btn:hover:not(:disabled) { background: var(--surface-sunk); }
 
-.btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
-.btn--primary {
-  background: var(--ink);
-  border-color: var(--ink);
-  color: var(--paper);
-  font-weight: 550;
-}
 
-.btn--primary:hover:not(:disabled) { background: var(--ink-soft); }
 
-.btn--quiet { color: var(--ink-soft); }
 
 .empty {
   padding: var(--space-7) var(--space-5);

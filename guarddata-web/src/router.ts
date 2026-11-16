@@ -48,6 +48,11 @@ export const router = createRouter({
       name: 'login',
       component: () => import('./views/LoginView.vue'),
     },
+    {
+      path: '/onboard',
+      name: 'onboard',
+      component: () => import('./views/OnboardView.vue'),
+    },
     { path: '/', redirect: '/incidents' },
     {
       path: '/datasources',

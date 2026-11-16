@@ -203,7 +203,7 @@ function open(id: number) {
 .seg__item {
   padding: 4px 11px;
   border: none;
-  border-radius: 5px;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--ink-soft);
   font-size: 12px;

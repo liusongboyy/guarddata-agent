@@ -65,7 +65,7 @@ defineEmits<{ retry: [] }>()
   background: transparent;
   color: inherit;
   padding: 2px 10px;
-  border-radius: 2px;
+  border-radius: var(--radius-sm);
   font-size: var(--text-sm);
 }
 

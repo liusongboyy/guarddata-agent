@@ -78,6 +78,9 @@ public final class DimensionSuggester {
 
     /**
      * 判断一列是否满足维度候选的**全部**判据。
+     *
+     * <p>时间列会被调用方先排除（它不在 {@link ColumnProfile} 里），
+     * 因为"按天拆"不是归因要的维度——那是时间窗口本身。
      */
     public static boolean isCandidate(ColumnProfile c) {
         if (c == null || !c.profiled()) {
