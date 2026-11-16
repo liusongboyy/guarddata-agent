@@ -127,6 +127,32 @@ public final class MetricSqlRenderer {
     }
 
     /**
+     * 按维度分组的两期分布。归因 L2 用。
+     *
+     * <p>返回的值是**行数占比**，不是绝对量——Adtributor 比的是结构变化，
+     * 而绝对量的变化已经由 EP 回答。用行数而不是指标值，是因为维度下钻
+     * 第一层问的是"哪个切片的记录数变了"，那与指标口径无关
+     * （不同指标的口径可能不同，而记录数不会）。
+     *
+     * <p>NULL 分组被显式命名为 {@code (NULL)}：它是一个有意义的取值
+     * （"未知"），而 MySQL 的 GROUP BY 会把 NULL 单独成组。
+     * 用 SQL 的 COALESCE 而不是在 Java 里补，避免多一次内存扫描。
+     */
+    public RenderedSql dimensionDistribution(String table, String timeColumn, String dimension,
+                                             LocalDate targetDay, String samplePredicate) {
+        String dim = dialect.quoteIdentifier(dimension);
+        String dimExpr = "COALESCE(CAST(" + dim + " AS CHAR), '(NULL)')";
+        StringBuilder sql = new StringBuilder("SELECT ")
+                .append(dimExpr).append(" AS dim_value, COUNT(*) AS cnt FROM ")
+                .append(dialect.quoteIdentifier(table));
+        List<Object> params = new ArrayList<>(2);
+        appendWhere(sql, params, timeColumn, targetDay, samplePredicate);
+        sql.append(" GROUP BY ").append(dimExpr)
+                .append(" ORDER BY cnt DESC");
+        return new RenderedSql(sql.toString(), params);
+    }
+
+    /**
      * 通用聚合。
      *
      * @param aggregateExpr 已经是合法 SQL 的聚合表达式；各方法自己负责其中的标识符引用

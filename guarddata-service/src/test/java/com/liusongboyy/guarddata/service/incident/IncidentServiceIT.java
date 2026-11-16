@@ -103,8 +103,10 @@ class IncidentServiceIT {
         incidentProps.setPendingLookback(Duration.ofHours(24));
 
         AlertDispatcher dispatcher = new AlertDispatcher(channels, feishuProps,
-                incidentProps, tableMapper, checkMapper);
-        service = new IncidentService(incidentMapper, incidentProps, dispatcher);
+                incidentProps, tableMapper, checkMapper,
+                template.getMapper(com.liusongboyy.guarddata.service.attribution.AttributionMapper.class));
+        service = new IncidentService(incidentMapper, incidentProps, dispatcher,
+                id -> { /* 测试里不归因 */ });
     }
 
     private static Configuration cfg(DataSource ds) {
@@ -114,6 +116,7 @@ class IncidentServiceIT {
         c.addMapper(IncidentMapper.class);
         c.addMapper(TableMapper.class);
         c.addMapper(CheckMapper.class);
+        c.addMapper(com.liusongboyy.guarddata.service.attribution.AttributionMapper.class);
         return c;
     }
 

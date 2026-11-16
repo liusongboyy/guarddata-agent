@@ -165,9 +165,10 @@ class CheckRunServiceIT {
                 List.of(new FeishuAlertRenderer(om), log), List.of(log));
         IncidentProperties incidentProps = new IncidentProperties();
         AlertDispatcher dispatcher = new AlertDispatcher(channels, new FeishuProperties(),
-                incidentProps, tableMapper, checkMapper);
+                incidentProps, tableMapper, checkMapper,
+                template.getMapper(com.liusongboyy.guarddata.service.attribution.AttributionMapper.class));
         IncidentService incidentService = new IncidentService(incidentMapper,
-                incidentProps, dispatcher);
+                incidentProps, dispatcher, id -> { /* 测试里不归因 */ });
 
         service = new CheckRunService(checkMapper, tableMapper, datasourceMapper, pointMapper,
                 new CheckSpecParser(om), executor, om, incidentService);
@@ -182,6 +183,7 @@ class CheckRunServiceIT {
         cfg.addMapper(TableMapper.class);
         cfg.addMapper(MetricPointMapper.class);
         cfg.addMapper(IncidentMapper.class);
+        cfg.addMapper(com.liusongboyy.guarddata.service.attribution.AttributionMapper.class);
         return cfg;
     }
 

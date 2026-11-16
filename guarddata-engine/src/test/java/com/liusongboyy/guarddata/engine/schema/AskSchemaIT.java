@@ -97,6 +97,7 @@ class AskSchemaIT {
         runScript(c, "01-ask-datasource-table.sql");
         runScript(c, "02-check-and-metric-point.sql");
         runScript(c, "03-incident-and-alert.sql");
+        runScript(c, "04-attribution.sql");
     }
 
     @Test
@@ -114,7 +115,8 @@ class AskSchemaIT {
         try (Connection c = connect()) {
             createAll(c);
             for (String table : List.of("gd_check", "gd_check_run", "gd_metric_point",
-                    "gd_anomaly", "gd_incident", "gd_feedback", "gd_audit_log")) {
+                    "gd_anomaly", "gd_incident", "gd_feedback", "gd_audit_log",
+                    "gd_attribution")) {
                 assertTrue(tableExists(c, table), "缺表 " + table);
             }
         }

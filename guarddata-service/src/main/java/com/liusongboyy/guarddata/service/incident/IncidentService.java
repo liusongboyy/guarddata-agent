@@ -51,12 +51,26 @@ public class IncidentService {
     private final IncidentMapper mapper;
     private final IncidentProperties props;
     private final AlertDispatcher dispatcher;
+    private final AttributionTrigger attribution;
 
     public IncidentService(IncidentMapper mapper, IncidentProperties props,
-                           AlertDispatcher dispatcher) {
+                           AlertDispatcher dispatcher, AttributionTrigger attribution) {
         this.mapper = mapper;
         this.props = props;
         this.dispatcher = dispatcher;
+        this.attribution = attribution;
+    }
+
+    /**
+     * 归因触发端口。
+     *
+     * <p>抽成接口而不是直接注入 {@code AttributionService}：后者又依赖
+     * {@code IncidentMapper}，直接注入会在 Spring 里形成循环依赖。
+     * 而接口只有一个方法，也不增加理解成本。
+     */
+    public interface AttributionTrigger {
+        /** 归因一个事件。**不应抛异常**——归因是增强，失败不影响告警。 */
+        void attribute(long incidentId);
     }
 
     /** 一轮合并的结果。Scheduler 与手工触发都用它。 */

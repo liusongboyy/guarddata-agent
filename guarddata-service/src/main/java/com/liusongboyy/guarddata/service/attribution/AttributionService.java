@@ -1,0 +1,383 @@
+package com.liusongboyy.guarddata.service.attribution;
+
+import com.liusongboyy.guarddata.common.core.exception.BusinessException;
+import com.liusongboyy.guarddata.engine.attribution.AttributionEngine;
+import com.liusongboyy.guarddata.engine.attribution.AttributionPlan;
+import com.liusongboyy.guarddata.engine.attribution.AttributionResult;
+import com.liusongboyy.guarddata.engine.attribution.AttributionStatus;
+import com.liusongboyy.guarddata.engine.attribution.Finding;
+import com.liusongboyy.guarddata.engine.check.MetricSqlRenderer;
+import com.liusongboyy.guarddata.engine.datasource.QueryResult;
+import com.liusongboyy.guarddata.engine.datasource.RenderedSql;
+import com.liusongboyy.guarddata.engine.datasource.SqlExecutor;
+import com.liusongboyy.guarddata.engine.datasource.dialect.SqlDialects;
+import com.liusongboyy.guarddata.engine.incident.AnomalyKind;
+import com.liusongboyy.guarddata.service.check.CheckMapper;
+import com.liusongboyy.guarddata.service.check.CheckRow;
+import com.liusongboyy.guarddata.service.check.TableMapper;
+import com.liusongboyy.guarddata.service.check.TableRow;
+import com.liusongboyy.guarddata.service.datasource.DatasourceMapper;
+import com.liusongboyy.guarddata.service.incident.AnomalyRow;
+import com.liusongboyy.guarddata.service.incident.IncidentMapper;
+import com.liusongboyy.guarddata.service.incident.IncidentRow;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+
+import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 归因的取数与落库。**算结论在 engine，这里只做 I/O。**
+ *
+ * <h2>为什么这样切</h2>
+ *
+ * <p>{@link AttributionEngine} 是纯函数：输入是 {@link AttributionPlan} +
+ * 维度分布，输出是结论。这样 M5 的历史回放能直接复用它——
+ * 拿一段历史指标点、换个阈值、重算归因，看结论变不变。
+ *
+ * <p>如果取数与计算混在一起，那个能力就不存在了。
+ *
+ * <h2>取数的三条约束</h2>
+ *
+ * <ol>
+ *   <li><b>基期是同一星期几的上一周</b>，不是"昨天"。</li>
+ *   <li><b>维度下钻只查已确认的候选</b>（{@code dimension_selected = 1}），
+ *       且基数在 2–50 之间。基数 100 万的 {@code user_id} 会让每个取值
+ *       都"贡献很小"，等于没归因</li>
+ *   <li><b>预算</b>：最多 5 个维度 × 2 条 SQL。超出即返回 PARTIAL——
+ *       归因是增强，不能让它拖住告警</li>
+ * </ol>
+ */
+@Service
+public class AttributionService implements com.liusongboyy.guarddata.service.incident.IncidentService.AttributionTrigger {
+
+    private static final Logger log = LoggerFactory.getLogger(AttributionService.class);
+
+    /** 归因预算（issue 04）。 */
+    static final int MAX_DIMENSIONS = 5;
+
+    private final IncidentMapper incidentMapper;
+    private final AttributionMapper mapper;
+    private final TableMapper tableMapper;
+    private final CheckMapper checkMapper;
+    private final DatasourceMapper datasourceMapper;
+    private final SqlExecutor executor;
+
+    public AttributionService(IncidentMapper incidentMapper, AttributionMapper mapper,
+                              TableMapper tableMapper, CheckMapper checkMapper,
+                              DatasourceMapper datasourceMapper, SqlExecutor executor) {
+        this.incidentMapper = incidentMapper;
+        this.mapper = mapper;
+        this.tableMapper = tableMapper;
+        this.checkMapper = checkMapper;
+        this.datasourceMapper = datasourceMapper;
+        this.executor = executor;
+    }
+
+    /**
+     * 归因一个事件。
+     *
+     * <p>幂等：同一事件重复归因会覆盖上一条（唯一键 {@code anomaly_id}）。
+     * 归因是"给定这些事实算出结论"，重跑得到同一个结论——
+     * 追加记录只会让"归因了几次"变成噪音。
+     *
+     * @param incidentId 事件 id
+     */
+    @Override
+    public void attribute(long incidentId) {
+        doAttribute(incidentId);
+    }
+
+    /** 归因并返回落库结果。 */
+    public AttributionRow doAttribute(long incidentId) {
+        IncidentRow incident = incidentMapper.selectIncident(incidentId);
+        if (incident == null) {
+            throw new BusinessException(40400, "事件不存在：id=" + incidentId);
+        }
+        List<AnomalyRow> anomalies = incidentMapper.selectByIncident(incidentId);
+        if (anomalies.isEmpty()) {
+            throw new BusinessException(40903, "该事件下没有异常记录，无法归因");
+        }
+
+        long started = System.currentTimeMillis();
+        AnomalyRow primary = anomalies.get(0);
+        TableRow table = tableMapper.selectById(primary.tableId());
+        if (table == null) {
+            throw new BusinessException(40400, "异常所属的表不存在：tableId=" + primary.tableId());
+        }
+        CheckRow check = checkMapper.selectById(primary.checkId());
+
+        String datasourceType = datasourceMapper.selectById(table.datasourceId()) == null
+                ? null : datasourceMapper.selectById(table.datasourceId()).dbType();
+        if (datasourceType == null) {
+            throw new BusinessException(40400, "表所属的数据源不存在");
+        }
+        MetricSqlRenderer renderer = new MetricSqlRenderer(SqlDialects.of(datasourceType));
+
+        // ---- 组装 plan ----
+        List<AttributionPlan.L1Signal> l1 = loadL1Signals(primary, table, check);
+        List<AttributionPlan.DimensionRef> dims = loadDimensions(table);
+        AttributionPlan plan = new AttributionPlan(
+                new AttributionPlan.AnomalyRef(
+                        primary.kind(),
+                        metricTypeOf(check),
+                        primary.checkId() == (check == null ? -1 : check.id())
+                                ? check.columnName() : null,
+                        primary.deviation() == null ? 0.0 : primary.deviation()),
+                dims, l1, MAX_DIMENSIONS, 2);
+
+        // ---- 取维度分布（这是唯一会真的打业务库的部分）----
+        List<AttributionPlan.DimensionSlices> slices = new ArrayList<>();
+        String fetchFailure = null;
+        try {
+            LocalDate day = primary.ts().toLocalDate();
+            // 基期是**同一星期几的上一周**：周日与周六的行数天然不同，
+            // 拿"昨天"当基期会让每个周一都变成异常
+            LocalDate baselineDay = day.minusWeeks(1);
+            for (AttributionPlan.DimensionRef d : dims) {
+                if (slices.size() >= MAX_DIMENSIONS) {
+                    break;
+                }
+                try {
+                    Map<String, Double> base = distribution(
+                            table.datasourceId(), renderer, table, d.column(), baselineDay);
+                    Map<String, Double> curr = distribution(
+                            table.datasourceId(), renderer, table, d.column(), day);
+                    slices.add(new AttributionPlan.DimensionSlices(d.column(), base, curr));
+                } catch (RuntimeException e) {
+                    // 单个维度取数失败不能拖垮整个归因：剩下的维度继续，
+                    // 最终状态由 engine 判为 PARTIAL
+                    log.warn("维度 {} 取数失败（继续其它维度）：{}", d.column(), e.getMessage());
+                    fetchFailure = "维度「%s」取数失败：%s"
+                            .formatted(d.column(), firstLine(e.getMessage()));
+                }
+            }
+        } catch (RuntimeException e) {
+            fetchFailure = firstLine(e.getMessage());
+            log.warn("归因取数失败 incidentId={}：{}", incidentId, e.getMessage());
+        }
+
+        // ---- 算结论 ----
+        AttributionResult result;
+        if (fetchFailure != null && slices.isEmpty() && !dims.isEmpty()) {
+            // 有维度但一条都没取到：这是"坏了"，不是"不适用"
+            result = AttributionResult.failed("归因取数失败：" + fetchFailure);
+        } else {
+            result = AttributionEngine.attribute(plan, slices);
+        }
+
+        // ---- 落库 ----
+        long duration = System.currentTimeMillis() - started;
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("incidentId", incidentId);
+        params.put("anomalyId", primary.id());
+        params.put("status", result.status().name());
+        params.put("stopReason", truncate(result.stopReason(), 64));
+        params.put("findingsJson", findingsJson(result));
+        params.put("planJson", planJson(plan, dims, slices));
+        params.put("durationMs", duration);
+        mapper.insert(params);
+
+        log.info("归因完成 incidentId={} status={} findings={} 维度={} 耗时={}ms",
+                incidentId, result.status(), result.findings().size(),
+                result.dimensionsTried(), duration);
+
+        return AttributionRow.from(mapper.selectByIncident(incidentId));
+    }
+
+    /**
+     * 读已缓存的归因结果。
+     *
+     * @return 没有归因过时 null（调用方据此区分"还没归因"与"事件不存在"）
+     */
+    public AttributionRow latest(long incidentId) {
+        AttributionMapper.AttributionRow row = mapper.selectByIncident(incidentId);
+        return row == null ? null : AttributionRow.from(row);
+    }
+
+    /**
+     * 取 L1 对照信号：**同表同期其它检查**的异常，外加当前异常自身。
+     *
+     * <h2>当前异常自身必须放进 signals</h2>
+     *
+     * <p>L1 的分析逻辑是"拿行数的偏离与当前指标的偏离比"。所以"当前指标"
+     * 这一条必须有——但它在 signals 里**是作为对照被打量的对象**，
+     * 不是作为"行数"。两者在 {@link AttributionEngine} 里按 metricType 区分。
+     *
+     * <h2>当前异常本身就是行数时怎么办</h2>
+     *
+     * <p>此时"同行数"与"当前指标"是同一条，L1 的同幅判定会恒成立，
+     * 结论永远是"数据没进来"——这是个陷阱：行数异常确实常常意味着
+     * 数据没进来，但也不该因此跳过维度下钻。
+     * 所以那种情形下 L1 **不产"数据没进来"的结论**（没东西可对照），
+     * 由 {@code AttributionEngine} 的 dataMissing 判定自然跳过。
+     */
+    private List<AttributionPlan.L1Signal> loadL1Signals(AnomalyRow primary, TableRow table,
+                                                         CheckRow primaryCheck) {
+        // 同一业务时间 ±1 天：L1 比的是"同一个数据时间上别的指标怎么了"
+        java.time.LocalDateTime from = primary.ts().minusDays(1);
+        java.time.LocalDateTime to = primary.ts().plusDays(1);
+        List<Map<String, Object>> peers = mapper.selectPeerAnomalies(
+                table.id(), primary.id(), from, to);
+
+        List<AttributionPlan.L1Signal> out = new ArrayList<>();
+
+        // 先放**peer**（其它检查），再放自身。
+        // 顺序重要：引擎先找"行数"，如果自身就是行数会被先命中——
+        // 所以自身放在最后，且引擎侧用 metricType 区分，
+        // 只有**存在另一条**行数信号时"同幅"判定才有意义
+        for (Map<String, Object> peer : peers) {
+            Long checkId = ((Number) peer.get("checkId")).longValue();
+            CheckRow c = checkMapper.selectById(checkId);
+            Object dev = peer.get("deviation");
+            out.add(new AttributionPlan.L1Signal(
+                    metricTypeOf(c),
+                    c == null ? null : c.columnName(),
+                    dev == null ? 0.0 : ((Number) dev).doubleValue(),
+                    true));
+        }
+
+        out.add(new AttributionPlan.L1Signal(
+                metricTypeOf(primaryCheck),
+                primaryCheck == null ? null : primaryCheck.columnName(),
+                primary.deviation() == null ? 0.0 : primary.deviation(),
+                true));
+        return out;
+    }
+
+    private List<AttributionPlan.DimensionRef> loadDimensions(TableRow table) {
+        return mapper.selectDimensions(table.id()).stream()
+                .map(m -> new AttributionPlan.DimensionRef(
+                        String.valueOf(m.get("columnName")),
+                        ((Number) m.get("cardinality")).longValue()))
+                .toList();
+    }
+
+    /** 查一个维度的分布：{@code 取值 → 行数}。 */
+    private Map<String, Double> distribution(long datasourceId, MetricSqlRenderer renderer,
+                                             TableRow table, String dimension, LocalDate day) {
+        RenderedSql sql = renderer.dimensionDistribution(
+                table.tableName(), table.snapshot() ? null : table.timeColumn(),
+                dimension, day, null);
+        QueryResult r = executor.execute(String.valueOf(datasourceId), sql).result();
+        Map<String, Double> out = new LinkedHashMap<>();
+        for (List<Object> row : r.rows()) {
+            if (row.size() < 2 || row.get(0) == null) {
+                continue;
+            }
+            String key = String.valueOf(row.get(0));
+            double cnt = row.get(1) instanceof Number n ? n.doubleValue() : 0;
+            out.merge(key, cnt, Double::sum);
+        }
+        return out;
+    }
+
+    /**
+     * 从检查的 metric_json 取类型。
+     *
+     * <p>失败时返回空串而不是抛：L1 的信号匹配是按类型名做的，
+     * 取不到只是少一条对照，不该让整个归因失败。
+     */
+    private String metricTypeOf(CheckRow check) {
+        if (check == null || check.metricJson() == null) {
+            return "";
+        }
+        try {
+            int i = check.metricJson().indexOf("\"type\"");
+            if (i < 0) {
+                return "";
+            }
+            int start = check.metricJson().indexOf('"', i + 6);
+            int end = check.metricJson().indexOf('"', start + 1);
+            return start < 0 || end < 0 ? "" : check.metricJson().substring(start + 1, end);
+        } catch (RuntimeException e) {
+            return "";
+        }
+    }
+
+    private String findingsJson(AttributionResult result) {
+        // 手写 JSON：findings 的形状很固定（layer/statement/evidence/sourceRef），
+        // 而 evidence 是 Map<String,Object>——用 ObjectMapper 也行，
+        // 但这里刻意手工拼，避免"某天有人往 evidence 里塞了个不可序列化的对象"
+        // 导致归因整体失败
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < result.findings().size(); i++) {
+            Finding f = result.findings().get(i);
+            if (i > 0) {
+                sb.append(',');
+            }
+            sb.append("{\"layer\":\"").append(f.layer()).append("\",")
+                    .append("\"statement\":\"").append(escape(f.statement())).append("\",")
+                    .append("\"sourceRef\":\"").append(escape(f.sourceRef())).append("\",")
+                    .append("\"evidence\":{");
+            int j = 0;
+            for (Map.Entry<String, Object> e : f.evidence().entrySet()) {
+                if (j++ > 0) {
+                    sb.append(',');
+                }
+                sb.append('"').append(escape(e.getKey())).append("\":")
+                        .append(valueJson(e.getValue()));
+            }
+            sb.append("}}");
+        }
+        return sb.append(']').toString();
+    }
+
+    private static String valueJson(Object v) {
+        if (v == null) {
+            return "null";
+        }
+        if (v instanceof Number) {
+            return v.toString();
+        }
+        return "\"" + escape(String.valueOf(v)) + "\"";
+    }
+
+    private String planJson(AttributionPlan plan, List<AttributionPlan.DimensionRef> dims,
+                            List<AttributionPlan.DimensionSlices> slices) {
+        List<String> tried = slices.stream()
+                .map(AttributionPlan.DimensionSlices::dimension).toList();
+        return "{\"maxDimensions\":" + plan.maxDimensions()
+                + ",\"candidateDimensions\":" + dims.size()
+                + ",\"triedDimensions\":[" + String.join(",",
+                tried.stream().map(d -> "\"" + escape(d) + "\"").toList()) + "]}";
+    }
+
+    private static String escape(String s) {
+        if (s == null) {
+            return "";
+        }
+        return s.replace("\\", "\\\\").replace("\"", "\\\"")
+                .replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t");
+    }
+
+    private static String truncate(String s, int max) {
+        if (s == null) {
+            return null;
+        }
+        return s.length() <= max ? s : s.substring(0, max - 1) + "…";
+    }
+
+    private static String firstLine(String s) {
+        if (s == null) {
+            return "";
+        }
+        int nl = s.indexOf('\n');
+        return nl < 0 ? s : s.substring(0, nl);
+    }
+
+    /** 读模型（转发到 Mapper 的 record）。 */
+    public record AttributionRow(long id, long incidentId, long anomalyId, String status,
+                                 String stopReason, String findingsJson, String planJson,
+                                 long durationMs) {
+        static AttributionRow from(AttributionMapper.AttributionRow r) {
+            return new AttributionRow(r.id(), r.incidentId(), r.anomalyId(), r.status(),
+                    r.stopReason(), r.findingsJson(), r.planJson(), r.durationMs());
+        }
+    }
+}

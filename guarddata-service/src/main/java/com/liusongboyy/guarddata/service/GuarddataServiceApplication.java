@@ -26,7 +26,8 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 @MapperScan({
         "com.liusongboyy.guarddata.service.datasource",
         "com.liusongboyy.guarddata.service.check",
-        "com.liusongboyy.guarddata.service.incident"
+        "com.liusongboyy.guarddata.service.incident",
+        "com.liusongboyy.guarddata.service.attribution"
 })
 public class GuarddataServiceApplication {
 

@@ -9,6 +9,7 @@ import com.liusongboyy.guarddata.service.channel.ChannelRegistry;
 import com.liusongboyy.guarddata.service.channel.FeishuProperties;
 import com.liusongboyy.guarddata.service.channel.IncidentCardView;
 import com.liusongboyy.guarddata.service.channel.LoggingAlertSender;
+import com.liusongboyy.guarddata.service.attribution.AttributionMapper;
 import com.liusongboyy.guarddata.service.check.CheckMapper;
 import com.liusongboyy.guarddata.service.check.CheckRow;
 import com.liusongboyy.guarddata.service.check.TableMapper;
@@ -17,6 +18,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
@@ -46,15 +48,17 @@ public class AlertDispatcher {
     private final IncidentProperties incidentProps;
     private final TableMapper tableMapper;
     private final CheckMapper checkMapper;
+    private final AttributionMapper attributionMapper;
 
     public AlertDispatcher(ChannelRegistry channels, FeishuProperties feishu,
                            IncidentProperties incidentProps, TableMapper tableMapper,
-                           CheckMapper checkMapper) {
+                           CheckMapper checkMapper, AttributionMapper attributionMapper) {
         this.channels = channels;
         this.feishu = feishu;
         this.incidentProps = incidentProps;
         this.tableMapper = tableMapper;
         this.checkMapper = checkMapper;
+        this.attributionMapper = attributionMapper;
     }
 
     /**
@@ -146,12 +150,58 @@ public class AlertDispatcher {
                 lead.confidence(),
                 sinceText(incident),
                 incident.anomalyCount(),
-                // 归因在 M3 做。此刻没有任何 SUPPORTED 档的假设，
-                // 所以是空列表——**不能填"可能是上游问题"这类话**，
-                // 那正是本产品要避免的"看起来专业的猜测"
-                List.of(),
+                // 归因的 findings。**只取 L1/L2 的确定性结论**——
+                // 它们是代码算出来的事实，不是模型的话。
+                // 模型假设（hypotheses）在 M4，且只有 SUPPORTED 档能进卡片
+                latestFindings(incident.id()),
                 detailUrl(incident.id()),
                 feedbackUrl(incident.id()));
+    }
+
+    /**
+     * 读最近一次归因的 findings，转成卡片上的一行行文字。
+     *
+     * <p>最多取 2 条：卡片不是详情页，超过两条会让正文变长而没人读完。
+     * 取不到归因（还没算过）时返回空列表——**不能因此编一句**。
+     */
+    private List<String> latestFindings(long incidentId) {
+        try {
+            AttributionMapper.AttributionRow row = attributionMapper.selectByIncident(incidentId);
+            if (row == null || row.findingsJson() == null || row.findingsJson().isBlank()) {
+                return List.of();
+            }
+            // findings_json 的形状是固定的（layer/statement/evidence/sourceRef）。
+            // 只在 L1/L2 里取，且只取 statement——evidence 留给详情页
+            return extractStatements(row.findingsJson(), 2);
+        } catch (RuntimeException e) {
+            log.warn("读取归因结果失败（卡片不带归因）：{}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    /** 从 findings JSON 里抽 statement，最多 limit 条，L1 优先。 */
+    static List<String> extractStatements(String findingsJson, int limit) {
+        List<String> l1 = new ArrayList<>();
+        List<String> others = new ArrayList<>();
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("\\{\"layer\":\"(L[0-9])\",\"statement\":\"((?:[^\"\\\\]|\\\\.)*)\"")
+                .matcher(findingsJson);
+        while (m.find()) {
+            String text = unescape(m.group(2));
+            if ("L1".equals(m.group(1))) {
+                l1.add(text);
+            } else {
+                others.add(text);
+            }
+        }
+        List<String> out = new ArrayList<>(l1);
+        out.addAll(others);
+        return out.subList(0, Math.min(limit, out.size()));
+    }
+
+    private static String unescape(String s) {
+        return s.replace("\\n", "\n").replace("\\\"", "\"")
+                .replace("\\\\", "\\");
     }
 
     /** 取最严重的异常；同严重度取最新的。 */
