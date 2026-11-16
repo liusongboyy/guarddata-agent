@@ -1,0 +1,267 @@
+package com.liusongboyy.guarddata.engine.detect;
+
+/**
+ * 判定：当前值 vs 基线，得出五状态之一。**纯函数，无状态。**
+ *
+ * <h2>判定顺序不可调换（architecture §5.2）</h2>
+ *
+ * <pre>
+ * 0. 执行是否成功？       → 否则 ERROR（不产生指标点）
+ * 1. 基线是否可判？       → 否则 OBSERVING（含 NONE 与 NAIVE）
+ * 2. 采样且低比率？       → 否则 SKIP_RECORD_ONLY（标注，不判定）
+ * 3. 固定阈值（若配了）   → 触发即 FAIL/WARN，不再往下
+ * 4. 动态基线 z           → 触发即 FAIL/WARN
+ * 5. NAIVE 相对上期       → 变化超阈值即 FAIL/WARN
+ * 6. 全部未触发           → PASS
+ * </pre>
+ *
+ * <p>为什么固定阈值排在动态基线之前：它是**业务硬约束**（空值率必须为 0）。
+ * 动态基线在前会让"平时也这样"掩盖掉真正的硬性违规——
+ * 序列常年有 0.1% 空值时，z 会说"很正常"，但业务说不行。
+ *
+ * <h2>为什么执行检查排在最前</h2>
+ *
+ * <p>{@code ERROR} 被当成 {@code PASS} 是本项目最严重的失败形态：
+ * 监控静默失效看起来像数据健康。而 {@code ERROR} 被当成 {@code OBSERVING}
+ * 同样糟——用户以为还在攒基线，实际是连不上库。
+ *
+ * <h2>置信度与采样</h2>
+ *
+ * <p>采样基线的置信度已经由 {@link BaselineCalculator} 封顶为 MEDIUM；
+ * 这里再封一次是因为调用方可能传进来一个手造的 HIGH 基线（如单测、回放）。
+ */
+public final class VerdictEvaluator {
+
+    private VerdictEvaluator() {
+    }
+
+    /**
+     * 执行失败。**不产生指标点**，且置信度固定 LOW——
+     * 它会告警（措辞是「监控失效」），但不该走实时推送。
+     *
+     * @param reason 失败原因，进 triggeredBy
+     */
+    public static Verdict executionFailed(String reason, DetectionSpec spec) {
+        String why = reason == null || reason.isBlank() ? "检查执行失败" : reason;
+        return new Verdict(VerdictStatus.ERROR, Double.NaN, "z", Double.NaN,
+                "执行失败：" + why, Confidence.LOW);
+    }
+
+    /**
+     * 判定。
+     *
+     * @param current  当前值；执行失败时为 null
+     * @param baseline 基线
+     * @param spec     判定配置
+     * @param sampled  当期是否采样
+     * @param failure  执行失败原因；非 null 即视为执行失败
+     * @param mode     实际使用的基线模式（从 {@link Baseline#mode()} 取，
+     *                 单独传是为了让调用点显式，避免误传 AUTO）
+     */
+    public static Verdict evaluate(Double current, Baseline baseline, DetectionSpec spec,
+                                   boolean sampled, String failure, BaselineMode mode) {
+        if (spec == null) {
+            throw new IllegalArgumentException("判定配置不能为空");
+        }
+        if (baseline == null) {
+            throw new IllegalArgumentException("基线不能为空——无历史请传 NONE 模式的基线");
+        }
+        if (mode == null) {
+            throw new IllegalArgumentException("基线模式不能为空");
+        }
+
+        // 0. 执行失败优先于一切
+        if (failure != null || current == null) {
+            return executionFailed(failure, spec);
+        }
+        if (!Double.isFinite(current)) {
+            // NaN/Infinity 是上游算错了，不是数据异常
+            return executionFailed("指标值不是有限数：" + current, spec);
+        }
+
+        // 1. 基线可判性
+        if (mode == BaselineMode.NONE) {
+            return new Verdict(VerdictStatus.OBSERVING, Double.NaN, "z", Double.NaN,
+                    "基线积累中，只记录不判定", baseline.confidence());
+        }
+        if (mode == BaselineMode.NAIVE) {
+            return naive(mode, current, baseline, spec);
+        }
+
+        // 2. 采样 + 低比率 → 不判定
+        if (sampled && spec.kind() == MetricKind.RATIO
+                && Math.abs(current) < spec.lowRatioFloor()) {
+            return new Verdict(VerdictStatus.SKIP_RECORD_ONLY, Double.NaN, "z", Double.NaN,
+                    "采样模式下真实值 %.4g%% 低于可判定下限 %.4g%%，只记录不判定"
+                            .formatted(current * 100, spec.lowRatioFloor() * 100),
+                    cappedConfidence(baseline.confidence(), sampled));
+        }
+
+        // 3. 固定阈值（业务硬约束）
+        Verdict fixed = fixedThreshold(current, baseline, spec, sampled);
+        if (fixed != null) {
+            return fixed;
+        }
+
+        // 4. 动态基线 z
+        Verdict z = dynamicZ(current, baseline, spec, sampled);
+        if (z != null) {
+            return z;
+        }
+
+        // 5. 全部未触发
+        double deviation = deviationOf(current, baseline.center());
+        return new Verdict(VerdictStatus.PASS, zScoreOf(current, baseline), "z", deviation,
+                "未触发（z 阈值 %.2f）".formatted(spec.failZ(sampled)),
+                cappedConfidence(baseline.confidence(), sampled));
+    }
+
+    /**
+     * NAIVE：只跟上一期比。
+     *
+     * <p>冷启动期的两条路之一（feasibility §2.3：硬约束 + 相对上期大幅变化）。
+     * 硬约束已在上一步处理；这里只管"变化超过阈值"。
+     *
+     * <p>不做 z 判定：1–7 点算出的 σ 不可信。
+     */
+    private static Verdict naive(BaselineMode mode, double current, Baseline baseline,
+                                 DetectionSpec spec) {
+        double prev = baseline.center();
+        if (!Double.isFinite(prev)) {
+            return new Verdict(VerdictStatus.OBSERVING, Double.NaN, "ratio", Double.NaN,
+                    "基线不足，且没有上一期值可比", baseline.confidence());
+        }
+        double change = deviationOf(current, prev);
+        // 用 ratio 而非 z：冷启动期给一个"变化了多少"比给一个 z 更能被业务方理解
+        double magnitude = Math.abs(change);
+        boolean directionOk = spec.direction().caresAbout(current - prev);
+
+        if (directionOk && magnitude >= spec.naiveChangeThreshold()) {
+            return new Verdict(VerdictStatus.FAIL, change, "ratio", change,
+                    "相对上一期变化 %+.1f%%，超过冷启动阈值 %.0f%%"
+                            .formatted(change * 100, spec.naiveChangeThreshold() * 100),
+                    baseline.confidence());
+        }
+        return new Verdict(VerdictStatus.OBSERVING, change, "ratio", change,
+                "基线不足（冷启动期），变化 %+.1f%% 未超过阈值 %.0f%%"
+                        .formatted(change * 100, spec.naiveChangeThreshold() * 100),
+                baseline.confidence());
+    }
+
+    /**
+     * 固定阈值。
+     *
+     * @return 触发的判定；未配阈值或未触发时 {@code null}
+     */
+    private static Verdict fixedThreshold(double current, Baseline baseline,
+                                          DetectionSpec spec, boolean sampled) {
+        Double upper = spec.fixedUpper();
+        if (upper == null) {
+            return null;
+        }
+        double deviation = deviationOf(current, baseline.center());
+        Confidence confidence = cappedConfidence(baseline.confidence(), sampled);
+
+        if (current > upper) {
+            return new Verdict(VerdictStatus.FAIL, Double.NaN, "z", deviation,
+                    "固定阈值：当前值 %.6g 超过上限 %.6g".formatted(current, upper),
+                    confidence);
+        }
+        return null;
+    }
+
+    /**
+     * 动态基线 z。
+     *
+     * @return 判定；未触发时 {@code null}
+     */
+    private static Verdict dynamicZ(double current, Baseline baseline, DetectionSpec spec,
+                                    boolean sampled) {
+        double center = baseline.center();
+        double sigma = baseline.sigma();
+        if (!Double.isFinite(center) || !Double.isFinite(sigma) || sigma <= 0) {
+            // 基线本身不可用（不该发生：MAD 模式保证 sigma > 0）。
+            // 报 OBSERVING 而不是 PASS——"算不出来"不能显示成"正常"
+            return new Verdict(VerdictStatus.OBSERVING, Double.NaN, "z", Double.NaN,
+                    "基线不可用（σ=%.4g），只记录不判定".formatted(sigma),
+                    baseline.confidence());
+        }
+
+        double delta = current - center;
+        double deviation = deviationOf(current, center);
+        double z = Math.abs(delta) / sigma;
+        Confidence confidence = cappedConfidence(baseline.confidence(), sampled);
+
+        // 单侧方向：反向偏离不算异常
+        if (!spec.direction().caresAbout(delta)) {
+            return null;
+        }
+
+        // 采样模式下计数类还要求绝对偏离 > 5%（§5.3）：
+        // z 会因容差放宽而迟钝，偏离是第二道。
+        //
+        // **这道闸门必须同时挡 FAIL 和 WARN**，不能只挡 FAIL——
+        // 只挡 FAIL 时，采样下 4.5% 的偏离仍会产生 WARN，
+        // 于是"4.5% 在采样噪声范围内"这个判断没有生效，
+        // 用户照样被采样噪声淹进日报（然后静音）。
+        if (sampled && spec.kind() == MetricKind.COUNT
+                && Math.abs(deviation) <= spec.sampledMinDeviation()) {
+            return null;
+        }
+
+        double failZ = spec.failZ(sampled);
+        double warnZ = spec.warnZ(sampled);
+
+        if (z >= failZ) {
+            return new Verdict(VerdictStatus.FAIL, z, "z", deviation,
+                    "z=%.2f 超过阈值 %.2f%s".formatted(z, failZ,
+                            sampled ? "（采样模式，基线 %s）".formatted(baseline.describe()) : ""),
+                    confidence);
+        }
+        if (z >= warnZ) {
+            return new Verdict(VerdictStatus.WARN, z, "z", deviation,
+                    "z=%.2f 超过告警阈值 %.2f".formatted(z, warnZ), confidence);
+        }
+        return null;
+    }
+
+    /**
+     * 采样模式下置信度封顶 MEDIUM（需求 §5.3）。
+     *
+     * <p>不封顶的后果是采样基线也给 HIGH，于是告警走实时推送，
+     * 而用户的信任被采样误差消耗掉。
+     */
+    private static Confidence cappedConfidence(Confidence base, boolean sampled) {
+        if (!sampled) {
+            return base == null ? Confidence.LOW : base;
+        }
+        return (base == null ? Confidence.LOW : base).min(Confidence.MEDIUM);
+    }
+
+    /**
+     * z 分数。σ 不可用时返回 NaN。
+     *
+     * <p>中心值为 0 时 z 仍然有意义（|x|/σ），所以这里不因 center==0 就返回 NaN。
+     */
+    private static double zScoreOf(double current, Baseline baseline) {
+        double sigma = baseline.sigma();
+        if (!Double.isFinite(sigma) || sigma <= 0 || !Double.isFinite(baseline.center())) {
+            return Double.NaN;
+        }
+        return Math.abs(current - baseline.center()) / sigma;
+    }
+
+    /**
+     * 带符号的相对偏离：{@code (current - center) / center}。
+     *
+     * <p>中心值为 0 时相对偏离无定义，返回 0——
+     * 这时 z 才是主判据（见 {@code 中心为零而当前非零时靠z判}）。
+     * 返回 NaN 会让 UI 显示 "NaN%"，而用户会以为是系统坏了。
+     */
+    static double deviationOf(double current, double center) {
+        if (!Double.isFinite(center) || center == 0.0 || !Double.isFinite(current)) {
+            return 0.0;
+        }
+        return (current - center) / Math.abs(center);
+    }
+}
