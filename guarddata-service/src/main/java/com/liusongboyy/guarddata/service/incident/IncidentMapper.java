@@ -1,0 +1,201 @@
+package com.liusongboyy.guarddata.service.incident;
+
+import org.apache.ibatis.annotations.Insert;
+import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Options;
+import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
+
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 异常与事件的读写。
+ *
+ * <h2>合并与冷却的查询都在这里，而不是散在 Service 里拼 SQL</h2>
+ *
+ * <p>它们决定了"一个事件是什么"，是业务规则的一部分。放在 Mapper 上
+ * 让规则只有一处可查——散在 Service 里的 {@code if} 会因为新增条件
+ * 而慢慢长成两套不一致的判断。
+ */
+@Mapper
+public interface IncidentMapper {
+
+    // ── 异常 ──
+
+    /**
+     * 尚未合并进任何事件的异常，按时间升序。
+     *
+     * <p>合并任务只处理这些：已经挂到事件上的不该被重新分组——
+     * 那会把一个已确认的事件拆散。
+     *
+     * @param since 只看这之后发现的。补跑历史分区时会产生很久以前的异常，
+     *              它们不该在下一个 tick 里被当成新告警推出去
+     */
+    @Select("""
+            SELECT id, check_id AS checkId, table_id AS tableId, run_id AS runId,
+                   ts, detected_at AS detectedAt, severity, kind,
+                   monitoring_failure AS monitoringFailure,
+                   current_value AS currentValue, baseline_center AS baselineCenter,
+                   deviation, score, score_kind AS scoreKind, confidence,
+                   incident_id AS incidentId
+            FROM gd_anomaly
+            WHERE incident_id IS NULL
+              AND detected_at >= #{since}
+            ORDER BY ts, id
+            """)
+    List<AnomalyRow> selectPending(@Param("since") LocalDateTime since);
+
+    @Insert("""
+            INSERT INTO gd_anomaly
+                (check_id, table_id, run_id, ts, detected_at, severity, kind,
+                 monitoring_failure, current_value, baseline_center, deviation, score,
+                 score_kind, confidence)
+            VALUES
+                (#{checkId}, #{tableId}, #{runId}, #{ts}, #{detectedAt}, #{severity}, #{kind},
+                 #{monitoringFailure}, #{currentValue}, #{baselineCenter}, #{deviation},
+                 #{score}, #{scoreKind}, #{confidence})
+            """)
+    @Options(useGeneratedKeys = true, keyProperty = "id")
+    int insertAnomaly(Map<String, Object> params);
+
+    @Update("UPDATE gd_anomaly SET incident_id = #{incidentId} WHERE id = #{anomalyId}")
+    int linkAnomaly(@Param("anomalyId") long anomalyId, @Param("incidentId") long incidentId);
+
+    @Select("""
+            SELECT id, check_id AS checkId, table_id AS tableId, run_id AS runId,
+                   ts, detected_at AS detectedAt, severity, kind,
+                   monitoring_failure AS monitoringFailure,
+                   current_value AS currentValue, baseline_center AS baselineCenter,
+                   deviation, score, score_kind AS scoreKind, confidence,
+                   incident_id AS incidentId
+            FROM gd_anomaly
+            WHERE incident_id = #{incidentId}
+            ORDER BY ts, id
+            """)
+    List<AnomalyRow> selectByIncident(@Param("incidentId") long incidentId);
+
+    /**
+     * 某个检查最近一次产生同类异常的时间。
+     *
+     * <p>冷却判定的数据来源：**取异常而不是取"上次推送"**，因为
+     * 推送失败（飞书挂了）时异常仍然存在，而那正是最该在恢复后补推的情况。
+     */
+    @Select("""
+            SELECT MAX(detected_at) FROM gd_anomaly
+            WHERE check_id = #{checkId} AND kind = #{kind} AND id <> #{excludeId}
+            """)
+    LocalDateTime lastAnomalyAt(@Param("checkId") long checkId,
+                                @Param("kind") String kind,
+                                @Param("excludeId") long excludeId);
+
+    // ── 事件 ──
+
+    @Insert("""
+            INSERT INTO gd_incident
+                (table_id, severity, status, from_ts, to_ts, anomaly_count, title)
+            VALUES
+                (#{tableId}, #{severity}, 'OPEN', #{fromTs}, #{toTs}, #{anomalyCount}, #{title})
+            """)
+    @Options(useGeneratedKeys = true, keyProperty = "id")
+    int insertIncident(Map<String, Object> params);
+
+    @Select("""
+            SELECT id, table_id AS tableId, severity, status, from_ts AS fromTs, to_ts AS toTs,
+                   anomaly_count AS anomalyCount, title, ignore_reason AS ignoreReason,
+                   last_pushed_at AS lastPushedAt, acknowledged_at AS acknowledgedAt,
+                   resolved_at AS resolvedAt
+            FROM gd_incident WHERE id = #{id}
+            """)
+    IncidentRow selectIncident(@Param("id") long id);
+
+    /**
+     * 找可并入的 OPEN 事件。
+     *
+     * <p>条件：同表、状态 OPEN、且**时间窗相邻**（新异常时间 &lt;= to_ts + 窗口）。
+     * 只认 OPEN：{@code ACKNOWLEDGED} 的事件已经有人在处理，
+     * 悄悄往里塞新异常会让人以为自己看到的是最初那个问题。
+     */
+    @Select("""
+            SELECT id, table_id AS tableId, severity, status, from_ts AS fromTs, to_ts AS toTs,
+                   anomaly_count AS anomalyCount, title, ignore_reason AS ignoreReason,
+                   last_pushed_at AS lastPushedAt, acknowledged_at AS acknowledgedAt,
+                   resolved_at AS resolvedAt
+            FROM gd_incident
+            WHERE table_id = #{tableId}
+              AND status = 'OPEN'
+              AND to_ts >= #{fromTs}
+              AND from_ts <= #{toTs}
+            ORDER BY to_ts DESC
+            LIMIT 1
+            """)
+    IncidentRow findMergeableIncident(@Param("tableId") long tableId,
+                                     @Param("fromTs") LocalDateTime fromTs,
+                                     @Param("toTs") LocalDateTime toTs);
+
+    /**
+     * 事件合并更新。
+     *
+     * <p>{@code anomaly_count} 用加法而不是覆盖：合并是并集，
+     * 覆盖会让"累计有几个指标异常"这个数字在每次合并后变小。
+     */
+    @Update("""
+            UPDATE gd_incident
+            SET to_ts = GREATEST(to_ts, #{toTs}),
+                from_ts = LEAST(from_ts, #{fromTs}),
+                anomaly_count = anomaly_count + #{added},
+                severity = #{severity}
+            WHERE id = #{id}
+            """)
+    int mergeIntoIncident(Map<String, Object> params);
+
+    @Update("UPDATE gd_incident SET last_pushed_at = #{at} WHERE id = #{id}")
+    int markPushed(@Param("id") long id, @Param("at") LocalDateTime at);
+
+    @Update("""
+            UPDATE gd_incident
+            SET status = #{status},
+                ignore_reason = #{ignoreReason},
+                acknowledged_at = #{acknowledgedAt},
+                resolved_at = #{resolvedAt}
+            WHERE id = #{id}
+            """)
+    int updateStatus(Map<String, Object> params);
+
+    @Select("""
+            SELECT id, table_id AS tableId, severity, status, from_ts AS fromTs, to_ts AS toTs,
+                   anomaly_count AS anomalyCount, title, ignore_reason AS ignoreReason,
+                   last_pushed_at AS lastPushedAt, acknowledged_at AS acknowledgedAt,
+                   resolved_at AS resolvedAt
+            FROM gd_incident
+            WHERE (#{status} IS NULL OR status = #{status})
+            ORDER BY from_ts DESC
+            LIMIT #{limit}
+            """)
+    List<IncidentRow> selectIncidents(@Param("status") String status,
+                                     @Param("limit") int limit);
+
+    // ── 反馈 ──
+
+    @Insert("""
+            INSERT INTO gd_feedback (incident_id, anomaly_id, check_id, type, reason, created_by)
+            VALUES (#{incidentId}, #{anomalyId}, #{checkId}, #{type}, #{reason}, #{createdBy})
+            """)
+    int insertFeedback(Map<String, Object> params);
+
+    @Select("""
+            SELECT COUNT(*) FROM gd_feedback
+            WHERE incident_id = #{incidentId} AND type = #{type}
+            """)
+    int countFeedback(@Param("incidentId") long incidentId, @Param("type") String type);
+
+    // ── 审计 ──
+
+    @Insert("""
+            INSERT INTO gd_audit_log (actor, actor_id, action, target_type, target_id, detail)
+            VALUES (#{actor}, #{actorId}, #{action}, #{targetType}, #{targetId}, #{detail})
+            """)
+    int insertAudit(Map<String, Object> params);
+}

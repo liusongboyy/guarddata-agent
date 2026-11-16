@@ -96,6 +96,7 @@ class AskSchemaIT {
     private static void createAll(Connection c) throws Exception {
         runScript(c, "01-ask-datasource-table.sql");
         runScript(c, "02-check-and-metric-point.sql");
+        runScript(c, "03-incident-and-alert.sql");
     }
 
     @Test
@@ -112,7 +113,8 @@ class AskSchemaIT {
     void newTablesExist() throws Exception {
         try (Connection c = connect()) {
             createAll(c);
-            for (String table : List.of("gd_check", "gd_check_run", "gd_metric_point")) {
+            for (String table : List.of("gd_check", "gd_check_run", "gd_metric_point",
+                    "gd_anomaly", "gd_incident", "gd_feedback", "gd_audit_log")) {
                 assertTrue(tableExists(c, table), "缺表 " + table);
             }
         }
@@ -203,6 +205,59 @@ class AskSchemaIT {
                 rs.next();
                 assertEquals("0.30000000", rs.getBigDecimal("s").toPlainString(),
                         "DOUBLE 会得到 0.30000000000000004");
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("忽略事件不填原因会被数据库拒绝")
+    void ignoreRequiresReason() throws Exception {
+        try (Connection c = connect()) {
+            createAll(c);
+            // 状态机已强校验，这里是库层的最后一道：防绕过服务层的写入
+            assertThrows(SQLException.class, () -> {
+                try (Statement st = c.createStatement()) {
+                    st.execute("""
+                            INSERT INTO gd_incident
+                              (table_id, severity, status, from_ts, to_ts, anomaly_count, title)
+                            VALUES (1, 'HIGH', 'IGNORED', NOW(), NOW(), 1, 'x')""");
+                }
+            }, "IGNORED 却没有 ignore_reason 必须被拒绝");
+
+            assertDoesNotThrow(() -> {
+                try (Statement st = c.createStatement()) {
+                    st.execute("""
+                            INSERT INTO gd_incident
+                              (table_id, severity, status, from_ts, to_ts, anomaly_count, title,
+                               ignore_reason)
+                            VALUES (1, 'HIGH', 'IGNORED', NOW(), NOW(), 1, 'x', '计划内迁移')""");
+                }
+            });
+        }
+    }
+
+    @Test
+    @DisplayName("事件与异常的时间窗外键关系能查回来")
+    void anomalyLinksToIncident() throws Exception {
+        try (Connection c = connect()) {
+            createAll(c);
+            try (Statement st = c.createStatement()) {
+                st.execute("""
+                        INSERT INTO gd_incident (id, table_id, severity, status, from_ts, to_ts,
+                                                 anomaly_count, title)
+                        VALUES (7, 1, 'HIGH', 'OPEN', '2026-11-15 06:00:00',
+                                '2026-11-15 06:20:00', 2, '订单表 行数异常')""");
+                st.execute("""
+                        INSERT INTO gd_anomaly (check_id, table_id, run_id, ts, detected_at,
+                                                severity, kind, incident_id)
+                        VALUES (100, 1, 1, '2026-11-15 06:00:00', NOW(), 'HIGH',
+                                'ROW_COUNT_DROP', 7)""");
+            }
+            try (Statement st = c.createStatement();
+                 ResultSet rs = st.executeQuery(
+                         "SELECT COUNT(*) FROM gd_anomaly WHERE incident_id = 7")) {
+                rs.next();
+                assertEquals(1, rs.getInt(1));
             }
         }
     }

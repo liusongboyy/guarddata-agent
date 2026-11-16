@@ -42,6 +42,40 @@ guarddata:
     timeout-seconds: ${GUARD_CHECK_TIMEOUT_SECONDS:120}
     max-concurrent-per-datasource: ${GUARD_CHECK_MAX_CONCURRENT_PER_DATASOURCE:2}
 
+  # 事件与告警。M2 起用到
+  incident:
+    # 合并窗口：同表异常在这么近的时间内算一件事（需求 F4.2）
+    merge-window: ${GUARD_INCIDENT_MERGE_WINDOW:30m}
+    # 冷却期：同一检查同类异常在这段时间内只推一次（需求 F4.4 / 验收 A10）
+    # **只挡推送，不挡记录**——事件在冷却期内继续更新
+    cooldown: ${GUARD_INCIDENT_COOLDOWN:2h}
+    # 总开关。灰度期只想记录时设 false（与 push 单独关的区别见 IncidentProperties）
+    push-enabled: ${GUARD_INCIDENT_PUSH_ENABLED:true}
+    # 回溯窗口：只看最近这么久内发现的异常。补跑历史分区产生的老异常
+    # 不该在下一轮被当成新告警推出去
+    pending-lookback: ${GUARD_INCIDENT_PENDING_LOOKBACK:24h}
+    # 管理台地址。**为空时卡片不带「查看详情」「这是误报」按钮**——
+    # 一个默认的 127.0.0.1 会让按钮指向用户自己的机器
+    web-base-url: ${GUARD_WEB_BASE_URL:}
+    # 合并任务的 tick 间隔与首轮延迟
+    check-interval-ms: ${GUARD_INCIDENT_CHECK_INTERVAL_MS:30000}
+    initial-delay-ms: ${GUARD_INCIDENT_INITIAL_DELAY_MS:60000}
+    scheduler-enabled: ${GUARD_INCIDENT_SCHEDULER_ENABLED:true}
+
+  # 告警渠道。飞书**默认关闭**：没配时告警走日志渠道，
+  # 而不是启动失败或静默丢弃
+  channel:
+    feishu:
+      enabled: ${FEISHU_ENABLED:false}
+      app-id: ${FEISHU_APP_ID:}
+      app-secret: ${FEISHU_APP_SECRET:}
+      # 默认发给群（chat_id）而不是某个人：数据质量告警通常需要一个团队一起看
+      receive-id-type: ${FEISHU_RECEIVE_ID_TYPE:chat_id}
+      # **没有默认值**：不配就不会真的发出去。给默认值会让配置错误
+      # 表现为"invalid receive_id"，而真实原因是根本没配
+      receive-id: ${FEISHU_RECEIVE_ID:}
+      base-url: ${FEISHU_BASE_URL:https://open.feishu.cn}
+
 logging:
   level:
     root: INFO

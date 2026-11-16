@@ -6,7 +6,15 @@ import com.liusongboyy.guarddata.engine.datasource.DatasourceDef;
 import com.liusongboyy.guarddata.engine.datasource.DatasourceRegistry;
 import com.liusongboyy.guarddata.engine.datasource.PasswordCipher;
 import com.liusongboyy.guarddata.engine.datasource.SqlExecutor;
+import com.liusongboyy.guarddata.service.channel.ChannelRegistry;
+import com.liusongboyy.guarddata.service.channel.FeishuAlertRenderer;
+import com.liusongboyy.guarddata.service.channel.FeishuProperties;
+import com.liusongboyy.guarddata.service.channel.LoggingAlertSender;
 import com.liusongboyy.guarddata.service.datasource.DatasourceMapper;
+import com.liusongboyy.guarddata.service.incident.AlertDispatcher;
+import com.liusongboyy.guarddata.service.incident.IncidentMapper;
+import com.liusongboyy.guarddata.service.incident.IncidentProperties;
+import com.liusongboyy.guarddata.service.incident.IncidentService;
 import com.zaxxer.hikari.HikariDataSource;
 import org.apache.ibatis.mapping.Environment;
 import org.apache.ibatis.session.Configuration;
@@ -93,6 +101,7 @@ class CheckRunServiceIT {
         // 建配置库
         runScript(META, "sql/01-ask-datasource-table.sql");
         runScript(META, "sql/02-check-and-metric-point.sql");
+        runScript(META, "sql/03-incident-and-alert.sql");
 
         // 建业务表：10 行，region 有空值
         try (Connection c = bizPool.getConnection(); Statement st = c.createStatement()) {
@@ -129,6 +138,7 @@ class CheckRunServiceIT {
         checkMapper = template.getMapper(CheckMapper.class);
         pointMapper = template.getMapper(MetricPointMapper.class);
         TableMapper tableMapper = template.getMapper(TableMapper.class);
+        IncidentMapper incidentMapper = template.getMapper(IncidentMapper.class);
 
         // engine 的 DatasourceRegistry 指向业务库
         DatasourceConfigSource config = new DatasourceConfigSource() {
@@ -147,8 +157,20 @@ class CheckRunServiceIT {
                 new PasswordCipher(SECRET));
         SqlExecutor executor = new SqlExecutor(registry);
 
+        // 告警渠道只注册日志与飞书渲染（不真的发飞书），
+        // 这样 ERROR/FAIL 会写到 gd_anomaly，但不打扰外部系统
+        ObjectMapper om = new ObjectMapper();
+        LoggingAlertSender log = new LoggingAlertSender();
+        ChannelRegistry channels = new ChannelRegistry(
+                List.of(new FeishuAlertRenderer(om), log), List.of(log));
+        IncidentProperties incidentProps = new IncidentProperties();
+        AlertDispatcher dispatcher = new AlertDispatcher(channels, new FeishuProperties(),
+                incidentProps, tableMapper, checkMapper);
+        IncidentService incidentService = new IncidentService(incidentMapper,
+                incidentProps, dispatcher);
+
         service = new CheckRunService(checkMapper, tableMapper, datasourceMapper, pointMapper,
-                new CheckSpecParser(new ObjectMapper()), executor, new ObjectMapper());
+                new CheckSpecParser(om), executor, om, incidentService);
     }
 
     private static Configuration mybatisConfiguration(DataSource ds) {
@@ -159,6 +181,7 @@ class CheckRunServiceIT {
         cfg.addMapper(CheckMapper.class);
         cfg.addMapper(TableMapper.class);
         cfg.addMapper(MetricPointMapper.class);
+        cfg.addMapper(IncidentMapper.class);
         return cfg;
     }
 
@@ -175,6 +198,8 @@ class CheckRunServiceIT {
     @BeforeEach
     void resetData() throws Exception {
         try (Connection c = metaPool.getConnection(); Statement st = c.createStatement()) {
+            st.execute("DELETE FROM gd_anomaly");
+            st.execute("DELETE FROM gd_incident");
             st.execute("DELETE FROM gd_metric_point");
             st.execute("DELETE FROM gd_check_run");
             st.execute("DELETE FROM gd_check");

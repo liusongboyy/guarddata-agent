@@ -11,7 +11,11 @@ import com.liusongboyy.guarddata.engine.detect.Baseline;
 import com.liusongboyy.guarddata.engine.detect.MetricEvaluator;
 import com.liusongboyy.guarddata.engine.detect.MetricPoint;
 import com.liusongboyy.guarddata.engine.detect.Verdict;
+import com.liusongboyy.guarddata.engine.incident.AnomalyKind;
+import com.liusongboyy.guarddata.engine.incident.AnomalySeverity;
 import com.liusongboyy.guarddata.service.datasource.DatasourceMapper;
+import com.liusongboyy.guarddata.service.incident.AnomalyRow;
+import com.liusongboyy.guarddata.service.incident.IncidentService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -64,10 +68,12 @@ public class CheckRunService {
     private final CheckSpecParser parser;
     private final SqlExecutor executor;
     private final ObjectMapper json;
+    private final IncidentService incidentService;
 
     public CheckRunService(CheckMapper checkMapper, TableMapper tableMapper,
                            DatasourceMapper datasourceMapper, MetricPointMapper pointMapper,
-                           CheckSpecParser parser, SqlExecutor executor, ObjectMapper json) {
+                           CheckSpecParser parser, SqlExecutor executor, ObjectMapper json,
+                           IncidentService incidentService) {
         this.checkMapper = checkMapper;
         this.tableMapper = tableMapper;
         this.datasourceMapper = datasourceMapper;
@@ -75,6 +81,7 @@ public class CheckRunService {
         this.parser = parser;
         this.executor = executor;
         this.json = json;
+        this.incidentService = incidentService;
     }
 
     /**
@@ -96,7 +103,8 @@ public class CheckRunService {
             String baselineDesc,
             String triggeredBy,
             String sql,
-            boolean metricPointWritten
+            boolean metricPointWritten,
+            Long anomalyId
     ) {
     }
 
@@ -232,11 +240,74 @@ public class CheckRunService {
             pointMapper.upsertPoint(point);
         }
 
-        log.info("检查执行完成 checkId={} status={} value={} 基线={} 耗时={}ms",
-                checkId, verdict.status(), currentValue, baseline.describe(), durationMs);
+        // ---- 判定需要人处理时产出异常 ----
+        //
+        // 三种都产：WARN / FAIL 是数据异常，ERROR 是监控失效。
+        // **ERROR 也产**，而且严重度固定 HIGH 之外还要标记 monitoringFailure，
+        // 因为"我们看不见数据了"比"数据看起来不对"更紧急——
+        // 前者意味着所有其它检查的结果都可能已不可靠。
+        //
+        // OBSERVING / SKIP_RECORD_ONLY / PASS 不产：它们不是"需要人处理的事"。
+        Long anomalyId = null;
+        if (verdict.status().alerts()) {
+            anomalyId = recordAnomaly(check, table, runId, ts, verdict, currentValue,
+                    baseline, failure != null);
+        }
+
+        log.info("检查执行完成 checkId={} status={} value={} 基线={} 耗时={}ms{}",
+                checkId, verdict.status(), currentValue, baseline.describe(), durationMs,
+                anomalyId == null ? "" : " anomalyId=" + anomalyId);
 
         return new RunResult(runId, checkId, ts, verdict.status().name(), currentValue,
-                baseline.describe(), verdict.triggeredBy(), executedSql, pointWritten);
+                baseline.describe(), verdict.triggeredBy(), executedSql, pointWritten,
+                anomalyId);
+    }
+
+    /**
+     * 产出一条异常记录。
+     *
+     * <p>时间是**业务时间**（{@code ts}）而不是检测时间——与指标点同一个判据。
+     * 补跑历史分区时两者相差很远，而合并用的是业务时间。
+     */
+    private long recordAnomaly(CheckRow check, TableRow table, long runId, LocalDateTime ts,
+                               Verdict verdict, Double current, Baseline baseline,
+                               boolean monitoringFailure) {
+        boolean isMonitoringFailure = verdict.status()
+                == com.liusongboyy.guarddata.engine.detect.VerdictStatus.ERROR;
+        AnomalySeverity severity = isMonitoringFailure
+                ? AnomalySeverity.HIGH
+                // ERROR 之外按置信度派生——置信度已经回答了"这条告警有多可信"，
+                // 再让人配一个严重度就是同一件事配两遍
+                : AnomalySeverity.fromConfidence(verdict.confidence());
+
+        AnomalyRow row = new AnomalyRow(
+                0,
+                check.id(),
+                table.id(),
+                runId,
+                ts,
+                LocalDateTime.now(),
+                severity.name(),
+                AnomalyKind.of(currentMetricType(check), verdict.deviation()).name(),
+                isMonitoringFailure,
+                current == null ? null : java.math.BigDecimal.valueOf(current),
+                Double.isFinite(baseline.center())
+                        ? java.math.BigDecimal.valueOf(baseline.center()) : null,
+                Double.isFinite(verdict.deviation()) ? verdict.deviation() : null,
+                Double.isFinite(verdict.score()) ? verdict.score() : null,
+                verdict.scoreKind(),
+                verdict.confidence().name(),
+                null);
+        return incidentService.recordAnomaly(row);
+    }
+
+    /** 从 metric_json 里取 type，用于异常分类。解析失败时归到业务指标偏离。 */
+    private String currentMetricType(CheckRow check) {
+        try {
+            return json.readTree(check.metricJson()).path("type").asText("");
+        } catch (RuntimeException e) {
+            return "";
+        }
     }
 
     /**
