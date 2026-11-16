@@ -1,0 +1,320 @@
+package com.liusongboyy.guarddata.service.check;
+
+import tools.jackson.databind.ObjectMapper;
+import com.liusongboyy.guarddata.common.core.exception.BusinessException;
+import com.liusongboyy.guarddata.engine.check.MetricSqlRenderer;
+import com.liusongboyy.guarddata.engine.check.MetricType;
+import com.liusongboyy.guarddata.engine.datasource.RenderedSql;
+import com.liusongboyy.guarddata.engine.datasource.SqlExecutor;
+import com.liusongboyy.guarddata.engine.datasource.dialect.SqlDialects;
+import com.liusongboyy.guarddata.engine.detect.Baseline;
+import com.liusongboyy.guarddata.engine.detect.MetricEvaluator;
+import com.liusongboyy.guarddata.engine.detect.MetricPoint;
+import com.liusongboyy.guarddata.engine.detect.Verdict;
+import com.liusongboyy.guarddata.service.datasource.DatasourceMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 跑一条检查：渲染 SQL → 执行 → 算基线 → 判定 → 落库。
+ *
+ * <h2>这个类是 M1 的出口标准</h2>
+ *
+ * <p>「手工触发一条检查，得到判定并能在库里看到指标点」。算法部分全在 engine
+ * （纯函数、可单测、可被 CLI 重放），这里只做编排与 I/O。
+ *
+ * <h2>三条落库规则</h2>
+ *
+ * <ol>
+ *   <li><strong>每次执行都写 {@code gd_check_run}</strong>，包括 ERROR / OBSERVING /
+ *       SKIP_RECORD_ONLY。理由：这三种在指标点表里和"没跑过"长得一样（都没有行），
+ *       而"检查静默失效"与"数据健康"必须能分开</li>
+ *   <li><strong>只有 {@code producesMetricPoint()} 为真的状态写 {@code gd_metric_point}</strong>。
+ *       ERROR 写 0 会让基线里混进 0，之后所有 z 值都失真</li>
+ *   <li><strong>两者都用 ON DUPLICATE KEY UPDATE</strong>：唯一键是
+ *       {@code (check_id, ts)}，补跑必须覆盖而不是追加</li>
+ * </ol>
+ *
+ * <h2>失败要分级</h2>
+ *
+ * <p>执行失败（连不上、SQL 错）是 {@code ERROR} 判定，正常落库并返回；
+ * 配置错误（JSON 不合法、类型不支持）抛 {@link BusinessException}——
+ * 后者是"人配错了"，重试没有意义，必须让人去改。
+ */
+@Service
+public class CheckRunService {
+
+    private static final Logger log = LoggerFactory.getLogger(CheckRunService.class);
+
+    private final CheckMapper checkMapper;
+    private final TableMapper tableMapper;
+    private final DatasourceMapper datasourceMapper;
+    private final MetricPointMapper pointMapper;
+    private final CheckSpecParser parser;
+    private final SqlExecutor executor;
+    private final ObjectMapper json;
+
+    public CheckRunService(CheckMapper checkMapper, TableMapper tableMapper,
+                           DatasourceMapper datasourceMapper, MetricPointMapper pointMapper,
+                           CheckSpecParser parser, SqlExecutor executor, ObjectMapper json) {
+        this.checkMapper = checkMapper;
+        this.tableMapper = tableMapper;
+        this.datasourceMapper = datasourceMapper;
+        this.pointMapper = pointMapper;
+        this.parser = parser;
+        this.executor = executor;
+        this.json = json;
+    }
+
+    /**
+     * 一次执行的结果，直接给接口返回。
+     *
+     * @param runId       执行记录 id
+     * @param status      判定状态
+     * @param value       采集值；执行失败时为 null
+     * @param baselineDesc 基线的一行说明（"中心 100 ± 2（8 个历史点）"）
+     * @param triggeredBy 触发依据
+     * @param sql         实际执行的 SQL（仅审计展示）
+     */
+    public record RunResult(
+            long runId,
+            long checkId,
+            LocalDateTime ts,
+            String status,
+            Double value,
+            String baselineDesc,
+            String triggeredBy,
+            String sql,
+            boolean metricPointWritten
+    ) {
+    }
+
+    /**
+     * 手工触发一条检查。
+     *
+     * @param checkId   检查 id
+     * @param targetDay 业务时间（被检查的那一天）；null 表示昨天
+     */
+    @Transactional
+    public RunResult runOnce(long checkId, LocalDate targetDay) {
+        CheckRow check = checkMapper.selectById(checkId);
+        if (check == null) {
+            throw new BusinessException(40400, "检查不存在：id=" + checkId);
+        }
+        if (!check.enabled()) {
+            throw new BusinessException(40902, "检查「" + check.name() + "」已停用，不能执行");
+        }
+
+        TableRow table = tableMapper.selectById(check.tableId());
+        if (table == null) {
+            throw new BusinessException(40400, "检查所属的表不存在：tableId=" + check.tableId());
+        }
+        if (!table.enabled()) {
+            throw new BusinessException(40902, "该检查所属的表已停用监控，不能执行");
+        }
+
+        // 默认检查"昨天"：今天的分区通常还没产出，查它只会得到 0 行
+        LocalDate day = targetDay == null ? LocalDate.now().minusDays(1) : targetDay;
+        LocalDateTime ts = day.atStartOfDay();
+
+        CheckSpecParser.Parsed spec = parser.parse(check,
+                table.snapshot() ? null : table.timeColumn());
+
+        long startedAtMs = System.currentTimeMillis();
+        LocalDateTime startedAt = LocalDateTime.now();
+
+        // ---- 渲染 + 执行 ----
+        String datasourceType = datasourceMapper.selectById(table.datasourceId()) == null
+                ? null
+                : datasourceMapper.selectById(table.datasourceId()).dbType();
+        if (datasourceType == null) {
+            throw new BusinessException(40400,
+                    "检查所属表的数据源不存在：datasourceId=" + table.datasourceId());
+        }
+
+        MetricSqlRenderer renderer = new MetricSqlRenderer(SqlDialects.of(datasourceType));
+        RenderedSql sql;
+        try {
+            sql = render(spec, renderer, table, day);
+        } catch (IllegalArgumentException e) {
+            // 配置与表结构不一致（如无时间列却要算延迟）
+            throw new BusinessException(40001,
+                    "检查「%s」无法渲染 SQL：%s".formatted(check.name(), e.getMessage()));
+        }
+
+        String executedSql = sql.displaySql();
+        Double currentValue = null;
+        String failure = null;
+        long scannedRows = 0;
+
+        try {
+            SqlExecutor.Execution exec = executor.execute(String.valueOf(table.datasourceId()), sql);
+            scannedRows = exec.result().rowCount();
+            currentValue = exec.result().scalar();
+            if (currentValue == null && spec.metricType().hasNumericBaseline()) {
+                // 指标查询返回 NULL：可能是没有数据，也可能是表达式写错。
+                // 当 ERROR 处理——报 0 会让"数据没进来"看起来像"数据正常"
+                failure = "指标查询返回 NULL（该分区可能没有数据）";
+            }
+        } catch (SqlExecutor.SqlExecutionException e) {
+            failure = e.getMessage();
+            log.warn("检查执行失败 checkId={} name={}：{}", checkId, check.name(), e.getMessage());
+        }
+
+        // ---- 算基线 + 判定（engine 纯函数）----
+        List<MetricPoint> history = loadHistory(checkId, ts, spec);
+        MetricEvaluator.Result evaluated;
+        try {
+            evaluated = MetricEvaluator.evaluate(new MetricEvaluator.Request(
+                    currentValue, history, spec.baselineSpec(), spec.detectionSpec(),
+                    false, failure, ts));
+        } catch (RuntimeException e) {
+            // 评估本身出错是程序缺陷，不是数据问题——不能吞成 ERROR 判定
+            throw new IllegalStateException(
+                    "检查 id=%d 的评估失败（这是程序缺陷，不是数据问题）".formatted(checkId), e);
+        }
+
+        Verdict verdict = evaluated.verdict();
+        Baseline baseline = evaluated.baseline();
+        long durationMs = System.currentTimeMillis() - startedAtMs;
+
+        // ---- 落库：先 run（拿 id），再 point ----
+        Map<String, Object> run = new LinkedHashMap<>();
+        run.put("checkId", checkId);
+        run.put("ts", ts);
+        run.put("status", verdict.status().name());
+        run.put("startedAt", startedAt);
+        run.put("durationMs", durationMs);
+        run.put("scannedRows", scannedRows == 0 ? null : scannedRows);
+        run.put("sampled", false);
+        run.put("sampleRatio", null);
+        run.put("executedSql", executedSql);
+        run.put("score", finiteOrNull(verdict.score()));
+        run.put("scoreKind", verdict.scoreKind());
+        run.put("deviation", finiteOrNull(verdict.deviation()));
+        run.put("triggeredBy", truncate(verdict.triggeredBy(), 500));
+        run.put("confidence", verdict.confidence().name());
+        run.put("baselineJson", baselineJson(baseline));
+        run.put("errorMessage", failure == null ? null : truncate(failure, 1000));
+        pointMapper.upsertRun(run);
+
+        Long runId = pointMapper.findRunId(checkId, ts);
+        if (runId == null) {
+            // upsert 成功了却查不到：说明唯一键与查询条件不一致，是 DDL 或 Mapper 的缺陷
+            throw new IllegalStateException(
+                    "执行记录写入后查不到（checkId=%d ts=%s）".formatted(checkId, ts));
+        }
+
+        boolean pointWritten = verdict.status().producesMetricPoint()
+                && currentValue != null;
+        if (pointWritten) {
+            Map<String, Object> point = new LinkedHashMap<>();
+            point.put("checkId", checkId);
+            point.put("ts", ts);
+            point.put("collectedAt", LocalDateTime.now());
+            // DECIMAL 列：用 BigDecimal 传，别让 double 的 0.1 变成 0.1000000000000000055
+            point.put("value", BigDecimal.valueOf(currentValue));
+            point.put("rowCount", scannedRows == 0 ? null : scannedRows);
+            point.put("sampled", false);
+            point.put("sampleRatio", null);
+            point.put("runId", runId);
+            pointMapper.upsertPoint(point);
+        }
+
+        log.info("检查执行完成 checkId={} status={} value={} 基线={} 耗时={}ms",
+                checkId, verdict.status(), currentValue, baseline.describe(), durationMs);
+
+        return new RunResult(runId, checkId, ts, verdict.status().name(), currentValue,
+                baseline.describe(), verdict.triggeredBy(), executedSql, pointWritten);
+    }
+
+    /**
+     * 取历史指标点。
+     *
+     * <p>只取同类采样状态的点由 engine 的 {@code filterHistory} 做——
+     * 这里把全部历史给它，让过滤规则只有一处。
+     */
+    private List<MetricPoint> loadHistory(long checkId, LocalDateTime before,
+                                          CheckSpecParser.Parsed spec) {
+        List<MetricPointMapper.MetricPointRow> rows = pointMapper.selectHistory(checkId, before);
+        List<MetricPoint> out = new ArrayList<>(rows.size());
+        for (MetricPointMapper.MetricPointRow r : rows) {
+            Double ratio = r.sampleRatio() == null ? null : r.sampleRatio().doubleValue();
+            out.add(new MetricPoint(r.value().doubleValue(), r.ts(), r.sampled(), ratio));
+        }
+        return out;
+    }
+
+    private RenderedSql render(CheckSpecParser.Parsed spec, MetricSqlRenderer renderer,
+                               TableRow table, LocalDate day) {
+        String timeColumn = spec.timeColumn();
+        return switch (spec.metricType()) {
+            case ROW_COUNT -> renderer.rowCount(table.tableName(), timeColumn, day, null);
+            case NULL_RATE -> renderer.nullRate(table.tableName(), timeColumn,
+                    requireColumn(spec), day, null);
+            case DISTINCT_COUNT -> renderer.distinctCount(table.tableName(), timeColumn,
+                    requireColumn(spec), day, null);
+            case FRESHNESS -> renderer.freshnessSeconds(table.tableName(), table.schemaName(),
+                    timeColumn, day);
+            // 以下三类在 M1 尚未实现，**显式拒绝而不是返回一个假数字**：
+            //   EXPRESSION   —— 属 M3（ADR-0005），要先有 MetricExpressionValidator 的四道闸门
+            //   SCHEMA_CHANGE—— 比对元数据而不是跑聚合 SQL
+            //   ENUM_SET     —— 结果是集合不是单值，判定方式与 z 完全不同
+            // 返回 0 或 null 会让"这条检查从不报"看起来像"数据一直健康"
+            case EXPRESSION, SCHEMA_CHANGE, ENUM_SET -> throw new IllegalArgumentException(
+                    "指标类型 %s 在 M1 尚未实现（检查「%s」）"
+                            .formatted(spec.metricType(), spec.check().name()));
+        };
+    }
+
+    private static String requireColumn(CheckSpecParser.Parsed spec) {
+        if (spec.columnName() == null || spec.columnName().isBlank()) {
+            throw new IllegalArgumentException(
+                    "指标类型 " + spec.metricType() + " 必须指定 column_name");
+        }
+        return spec.columnName();
+    }
+
+    private String baselineJson(Baseline b) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("mode", b.mode().name());
+        m.put("center", finiteOrNull(b.center()));
+        m.put("sigma", finiteOrNull(b.sigma()));
+        m.put("historySize", b.historySize());
+        m.put("bucketed", b.bucketed());
+        m.put("bucketKey", b.bucketKey());
+        m.put("confidence", b.confidence().name());
+        m.put("toleranceApplied", b.toleranceApplied());
+        m.put("note", b.note());
+        try {
+            return json.writeValueAsString(m);
+        } catch (Exception e) {
+            // 序列化失败不该让整次执行失败：baseline_json 是增强信息
+            log.warn("基线 JSON 序列化失败", e);
+            return null;
+        }
+    }
+
+    /** NaN / Infinity 不能进 JDBC 的 DOUBLE 列（MySQL 会拒），统一映射为 null。 */
+    private static Double finiteOrNull(double v) {
+        return Double.isFinite(v) ? v : null;
+    }
+
+    private static String truncate(String v, int max) {
+        if (v == null) {
+            return null;
+        }
+        return v.length() <= max ? v : v.substring(0, max - 1) + "…";
+    }
+}
