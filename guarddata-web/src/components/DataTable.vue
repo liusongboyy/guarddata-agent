@@ -44,6 +44,11 @@ defineProps<{
   width: 100%;
   border-collapse: collapse;
   font-size: var(--text-sm);
+  /* fixed：按 <th> 上声明的宽度分配列宽，不按内容重新计算。
+     不加的话，窄列（徽标）会被内容撑开、宽列（事件）被压缩，
+     而表头与内容的对齐会随数据变化而漂移——看起来像渲染 bug。
+     用 fixed 后列宽是稳定的，超长内容走省略号。 */
+  table-layout: fixed;
 }
 
 .table :deep(th) {
@@ -63,6 +68,10 @@ defineProps<{
   padding: var(--sp-2) var(--sp-3);
   border-bottom: 1px solid var(--line);
   vertical-align: top;
+  /* fixed 布局下超长内容会溢出单元格。裁掉并省略，
+     而不是让它压到下一列 */
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .table :deep(tbody tr:last-child td) {

@@ -153,3 +153,21 @@ export interface Finding {
   sourceRef: string
   evidence: Record<string, string | number>
 }
+
+/**
+ * 一页数据。
+ *
+ * 与后端 {@code PageResult} 对应。分页元数据放在 data 里而不是外层信封——
+ * 外层是"这次请求的结果"，分页是"这份数据的一个属性"。
+ */
+export interface Page<T> {
+  total: number
+  page: number
+  size: number
+  items: T[]
+}
+
+/** 总页数。size 为 0 时返回 0 而不是除零。 */
+export function totalPages(page: Page<unknown>): number {
+  return page.size <= 0 ? 0 : Math.ceil(page.total / page.size)
+}

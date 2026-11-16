@@ -1,6 +1,7 @@
 package com.liusongboyy.guarddata.service.incident;
 
 import com.liusongboyy.guarddata.common.core.exception.BusinessException;
+import com.liusongboyy.guarddata.common.core.result.PageResult;
 import com.liusongboyy.guarddata.engine.incident.Anomaly;
 import com.liusongboyy.guarddata.engine.incident.AnomalyKind;
 import com.liusongboyy.guarddata.engine.incident.AnomalySeverity;
@@ -323,9 +324,25 @@ public class IncidentService {
                 + "（提高 z 阈值或放宽固定阈值），或在 M5 校准期统一调整";
     }
 
-    /** 事件列表。 */
+    /**
+     * 事件分页。
+     *
+     * @param status 状态筛选；null 表示全部
+     * @param page   页码，从 1 开始。越界时返回空页而不是报错——
+     *               用户删掉最后一页的唯一条目后按刷新，不该看到错误页
+     * @param size   每页条数，clamp 到 1–200
+     */
+    public PageResult<IncidentRow> page(String status, int page, int size) {
+        int s = Math.clamp(size, 1, 200);
+        int p = Math.max(page, 1);
+        long total = mapper.countIncidents(status);
+        List<IncidentRow> items = mapper.selectIncidents(status, s, (p - 1) * s);
+        return new PageResult<>(total, p, s, items);
+    }
+
+    /** 事件列表（不分页）。归因与测试用——它们按 id 取单条，不关心分页。 */
     public List<IncidentRow> list(String status, int limit) {
-        return mapper.selectIncidents(status, Math.clamp(limit, 1, 200));
+        return mapper.selectIncidents(status, Math.clamp(limit, 1, 200), 0);
     }
 
     /** 事件详情（含异常）。 */

@@ -164,6 +164,16 @@ public interface IncidentMapper {
             """)
     int updateStatus(Map<String, Object> params);
 
+    /**
+     * 事件分页。
+     *
+     * <p>用 {@code LIMIT}/{@code OFFSET} 而不是游标：事件表的行数在可预见的规模内
+     * （每天几十条），且列表要支持"跳到第 N 页"——游标分页给不了页码。
+     *
+     * <p>排序用 {@code from_ts DESC, id DESC}：加 {@code id} 是必须的。
+     * 同一时刻可能有多个事件（同表不同检查周期），只按时间排会让**同一页在两次请求间
+     * 顺序不稳定**——用户翻页时会看到重复或漏掉的行。
+     */
     @Select("""
             SELECT id, table_id AS tableId, severity, status, from_ts AS fromTs, to_ts AS toTs,
                    anomaly_count AS anomalyCount, title, ignore_reason AS ignoreReason,
@@ -171,11 +181,19 @@ public interface IncidentMapper {
                    resolved_at AS resolvedAt
             FROM gd_incident
             WHERE (#{status} IS NULL OR status = #{status})
-            ORDER BY from_ts DESC
-            LIMIT #{limit}
+            ORDER BY from_ts DESC, id DESC
+            LIMIT #{limit} OFFSET #{offset}
             """)
     List<IncidentRow> selectIncidents(@Param("status") String status,
-                                     @Param("limit") int limit);
+                                     @Param("limit") int limit,
+                                     @Param("offset") int offset);
+
+    /** 总数。分页要它算页数，与上面的查询共用同一条件。 */
+    @Select("""
+            SELECT COUNT(*) FROM gd_incident
+            WHERE (#{status} IS NULL OR status = #{status})
+            """)
+    long countIncidents(@Param("status") String status);
 
     // ── 反馈 ──
 

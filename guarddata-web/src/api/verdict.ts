@@ -70,7 +70,11 @@ const SEVERITY: Record<Severity, StatusStyle> = {
 }
 
 const INCIDENT: Record<IncidentStatus, StatusStyle> = {
-  OPEN: { label: '待处理', hint: '新事件，还没人接手', tone: 'fail' },
+  // **待处理用琥珀不用红。**
+  // 红色已经在「严重度」列表达了"这个事件有多严重"；状态列再红一次，
+  // 同一行里两个红徽标会让两者在视觉上无法区分——
+  // 而它们的含义完全不同（"数据坏了" vs "没人看"）。
+  OPEN: { label: '待处理', hint: '新事件，还没人接手', tone: 'warn' },
   ACKNOWLEDGED: { label: '处理中', hint: '有人认领了', tone: 'warn' },
   RESOLVED: { label: '已解决', hint: '问题已处理', tone: 'pass' },
   IGNORED: { label: '已忽略', hint: '已知不是问题（必须填过原因）', tone: 'blind' },

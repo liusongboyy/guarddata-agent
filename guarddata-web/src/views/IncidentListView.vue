@@ -8,7 +8,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { listIncidents } from '../api/guard'
-import type { Incident, IncidentStatus } from '../api/types'
+import type { Incident, IncidentStatus, Page } from '../api/types'
 import {
   formatTime,
   humanizeDuration,
@@ -18,14 +18,22 @@ import {
 import AsyncBlock from '../components/AsyncBlock.vue'
 import DataTable from '../components/DataTable.vue'
 import PageHeader from '../components/PageHeader.vue'
+import Pagination from '../components/Pagination.vue'
 import StatusBadge from '../components/StatusBadge.vue'
 
 const router = useRouter()
 
-const incidents = ref<Incident[]>([])
+const pageData = ref<Page<Incident> | null>(null)
 const loading = ref(true)
 const error = ref<unknown>(null)
 const statusFilter = ref<IncidentStatus | null>('OPEN')
+const page = ref(1)
+
+/** 每页条数。固定 20：事件列表的行高较大，一屏放得下就是好的分页粒度。 */
+const PAGE_SIZE = 20
+
+const incidents = computed<Incident[]>(() => pageData.value?.items ?? [])
+const total = computed(() => pageData.value?.total ?? 0)
 
 const FILTERS: { value: IncidentStatus | null; label: string }[] = [
   { value: 'OPEN', label: '待处理' },
@@ -39,7 +47,7 @@ async function load() {
   loading.value = true
   error.value = null
   try {
-    incidents.value = await listIncidents(statusFilter.value, 100)
+    pageData.value = await listIncidents(statusFilter.value, page.value, PAGE_SIZE)
   } catch (e) {
     error.value = e
   } finally {
@@ -47,8 +55,20 @@ async function load() {
   }
 }
 
+/**
+ * 切筛选时回第一页。
+ *
+ * 不回的话：在第 3 页切到"已忽略"，而那个状态只有 2 条，
+ * 于是打开一个空页——用户会以为"已忽略里什么都没有"。
+ */
 function pick(status: IncidentStatus | null) {
   statusFilter.value = status
+  page.value = 1
+  void load()
+}
+
+function goPage(p: number) {
+  page.value = p
   void load()
 }
 
@@ -64,12 +84,12 @@ function durationMinutes(i: Incident): number {
 
 const summary = computed(() => {
   if (loading.value || error.value) return ''
-  if (incidents.value.length === 0) {
+  if (total.value === 0) {
     return statusFilter.value === 'OPEN'
       ? '当前没有待处理的事件'
       : '这个筛选下没有事件'
   }
-  return `共 ${incidents.value.length} 个事件`
+  return ''
 })
 </script>
 
@@ -99,12 +119,12 @@ const summary = computed(() => {
     <DataTable v-if="incidents.length > 0" interactive>
       <template #head>
         <tr>
-          <th style="width: 70px">严重度</th>
-          <th style="width: 92px">状态</th>
+          <th style="width: 76px">严重度</th>
+          <th style="width: 88px">状态</th>
           <th>事件</th>
-          <th style="width: 74px" class="right">异常数</th>
-          <th style="width: 132px">起始</th>
-          <th style="width: 96px">持续</th>
+          <th style="width: 68px" class="right">异常数</th>
+          <th style="width: 118px">起始</th>
+          <th style="width: 84px">持续</th>
         </tr>
       </template>
       <template #body>
@@ -134,12 +154,20 @@ const summary = computed(() => {
       </template>
     </DataTable>
 
-    <div v-else class="empty">
+    <div v-else-if="!loading" class="empty">
       <p class="empty__title">没有事件</p>
       <p class="empty__hint">
         事件由检查执行产生。若还没有任何事件，先确认「检查」页里的检查已经跑过。
       </p>
     </div>
+    <Pagination
+      v-if="total > 0"
+      :page="page"
+      :size="PAGE_SIZE"
+      :total="total"
+      :disabled="loading"
+      @update:page="goPage"
+    />
   </AsyncBlock>
 </template>
 
@@ -195,7 +223,13 @@ const summary = computed(() => {
   margin-top: 1px;
 }
 
-.right {
+/* 数字列右对齐。**表头与单元格都要右对齐**——
+   只对齐单元格会让表头偏左，看起来像两列错位。
+   用 :deep 是因为 th/td 在 DataTable 里，scoped 属性不会穿透子组件内部
+   （插槽内容虽然带父作用域 id，但 th 本身来自父模板——这里显式处理更稳妥）。 */
+.right,
+:deep(th.right),
+:deep(td.right) {
   text-align: right;
 }
 

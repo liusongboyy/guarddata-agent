@@ -1,5 +1,6 @@
 package com.liusongboyy.guarddata.service.incident;
 
+import com.liusongboyy.guarddata.common.core.result.PageResult;
 import com.liusongboyy.guarddata.common.core.result.Result;
 import com.liusongboyy.guarddata.engine.incident.IncidentStateMachine;
 import com.liusongboyy.guarddata.engine.incident.IncidentStatus;
@@ -56,12 +57,20 @@ public class IncidentController {
     public record FeedbackRequest(String reason) {
     }
 
+    /**
+     * 事件列表（分页）。
+     *
+     * @param status 状态筛选；省略表示全部
+     * @param page   页码，从 1 开始
+     * @param size   每页条数，默认 20
+     */
     @GetMapping
     @PreAuthorize("@perm.has('guard.alert.view')")
-    public Result<List<IncidentRow>> list(
+    public Result<PageResult<IncidentRow>> list(
             @RequestParam(required = false) String status,
-            @RequestParam(defaultValue = "50") int limit) {
-        return Result.success(service.list(status, limit));
+            @RequestParam(defaultValue = "1") int page,
+            @RequestParam(defaultValue = "20") int size) {
+        return Result.success(service.page(status, page, size));
     }
 
     @GetMapping("/{id}")

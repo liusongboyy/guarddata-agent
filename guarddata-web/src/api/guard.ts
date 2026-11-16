@@ -11,6 +11,7 @@ import type {
   DatasourceSaveRequest,
   Incident,
   IncidentDetail,
+  Page,
   RunResult,
 } from './types'
 
@@ -57,11 +58,23 @@ export const runCheck = (id: number, targetDay?: string) => {
 
 // ── 事件 ──
 
-export const listIncidents = (status?: IncidentStatus | null, limit = 50) => {
+/**
+ * 事件分页。
+ *
+ * @param status 状态筛选；null 表示全部
+ * @param page   页码，从 1 开始
+ * @param size   每页条数
+ */
+export const listIncidents = (
+  status: IncidentStatus | null,
+  page = 1,
+  size = 20,
+): Promise<Page<Incident>> => {
   const params = new URLSearchParams()
   if (status) params.set('status', status)
-  params.set('limit', String(limit))
-  return get<Incident[]>(`${BASE}/incidents?${params}`)
+  params.set('page', String(page))
+  params.set('size', String(size))
+  return get<Page<Incident>>(`${BASE}/incidents?${params}`)
 }
 
 export const getIncident = (id: number) =>
