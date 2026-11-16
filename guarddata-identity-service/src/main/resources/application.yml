@@ -1,0 +1,65 @@
+server:
+  port: ${IAM_PORT:9082}
+  servlet:
+    session:
+      cookie:
+        # Cookie 不区分端口。IAM 与网关同主机时必须用不同的名字，
+        # 否则两边的会话 Cookie 会互相覆盖
+        # （表现为"登录成功但下一个请求又未登录"）
+        name: GUARD_IAM_SESSION
+
+spring:
+  application:
+    name: guarddata-identity-service
+
+  datasource:
+    url: jdbc:mysql://${MYSQL_HOST:127.0.0.1}:${MYSQL_PORT:13307}/${IAM_DB:guarddata_iam}?characterEncoding=UTF-8&useUnicode=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai
+    username: ${MYSQL_USER:root}
+    password: ${MYSQL_PASSWORD:root}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      maximum-pool-size: 10
+      pool-name: iam-pool
+
+  data:
+    redis:
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:16380}
+      password: ${REDIS_PASSWORD:}
+      timeout: 2s
+
+iam:
+  tenant: ${IAM_TENANT:t_default}
+  # 必须与浏览器/客户端实际访问 IAM 的地址一致；生产用 https 域名
+  issuer: ${IAM_ISSUER:http://127.0.0.1:9082}
+  clients:
+    bff-id: guarddata-web-bff
+    bff-secret: ${IAM_BFF_SECRET:}
+    bff-redirect-uri: ${IAM_BFF_REDIRECT_URI:http://127.0.0.1:9080/bff/callback}
+    resource-id: guarddata-resource-server
+    resource-secret: ${IAM_RESOURCE_SECRET:}
+  functional-permissions:
+    enabled: true
+    cache-seconds: 5
+  bootstrap:
+    # 首次部署用它建第一个账号。**不给就不建**——不设默认密码，
+    # 设了就会有一批部署用同一个默认密码上线
+    admin-username: ${IAM_BOOTSTRAP_ADMIN_USERNAME:}
+    admin-password: ${IAM_BOOTSTRAP_ADMIN_PASSWORD:}
+
+logging:
+  level:
+    root: INFO
+    com.liusongboyy.guarddata: INFO
+    org.springframework.security: INFO
+
+# 只暴露 health：metrics / env / heapdump 走公网入口是信息泄露面。
+# show-details=never 让响应里不带数据库、Redis 等组件的明细
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never

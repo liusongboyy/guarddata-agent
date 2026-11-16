@@ -1,0 +1,185 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-parent</artifactId>
+        <version>4.1.0</version>
+        <relativePath/>
+    </parent>
+    <groupId>com.liusongboyy.guarddata</groupId>
+    <artifactId>guarddata-agent</artifactId>
+    <version>1.0.0-SNAPSHOT</version>
+    <packaging>pom</packaging>
+
+    <name>guarddata-agent</name>
+    <description>数据质量 Agent：自动发现异常、确定性归因、模型只做措辞</description>
+    <url>http://maven.apache.org</url>
+
+    <modules>
+        <module>guarddata-common</module>
+        <module>guarddata-identity-client</module>
+        <module>guarddata-engine</module>
+        <module>guarddata-identity-service</module>
+        <module>guarddata-gateway</module>
+        <module>guarddata-service</module>
+    </modules>
+
+    <properties>
+        <java.version>21</java.version>
+        <maven.compiler.source>21</maven.compiler.source>
+        <maven.compiler.target>21</maven.compiler.target>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <spring-boot.version>4.1.0</spring-boot.version>
+        <!-- Spring Cloud。网关用 Spring Cloud Gateway，版本由 BOM 统一管理 -->
+        <spring-cloud.version>2025.1.2</spring-cloud.version>
+
+        <!-- 数据库 & ORM -->
+        <mybatis-plus.version>3.5.17</mybatis-plus.version>
+
+        <!-- 工具 -->
+        <hutool.version>5.8.27</hutool.version>
+        <jsqlparser.version>5.0</jsqlparser.version>
+        <lombok.version>1.18.36</lombok.version>
+
+        <!-- 测试 -->
+        <testcontainers.version>1.21.4</testcontainers.version>
+
+        <!-- AI -->
+        <agentscope.version>2.0.4</agentscope.version>
+    </properties>
+
+    <dependencyManagement>
+        <dependencies>
+            <!--
+              各模块版本统一在根 pom 管理。放在这里而不是 guarddata-common 聚合器里，
+              是因为 guarddata-service 等模块的 parent 是根 pom，
+              聚合器里的管理对它们不生效。
+            -->
+            <dependency>
+                <groupId>com.liusongboyy.guarddata</groupId>
+                <artifactId>guarddata-common-core</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.liusongboyy.guarddata</groupId>
+                <artifactId>guarddata-common-mybatis</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.liusongboyy.guarddata</groupId>
+                <artifactId>guarddata-common-redis</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.liusongboyy.guarddata</groupId>
+                <artifactId>guarddata-engine</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.liusongboyy.guarddata</groupId>
+                <artifactId>guarddata-identity-client</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+
+            <!-- Spring Cloud BOM -->
+            <dependency>
+                <groupId>org.springframework.cloud</groupId>
+                <artifactId>spring-cloud-dependencies</artifactId>
+                <version>${spring-cloud.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+
+            <!--
+              Testcontainers。Spring Boot 4.1 的 BOM 未管理其版本，故显式导入。
+              两点约束，改版本前务必先读：
+
+              1. 必须用 1.x。2.x 重构了构件坐标，org.testcontainers:mysql 与
+                 :junit-jupiter 在 2.x 下已不存在（Central 返回 404）。
+              2. 必须 >= 1.21.4。1.21.3 捆绑的 docker-java 按 Docker API 1.32 协商，
+                 而 OrbStack 的引擎（Docker 29.x）要求 >= 1.40，会导致
+                 "Could not find a valid Docker environment"——
+                 报错指向 Docker 环境，真实原因是客户端版本过旧，极易误诊。
+                 DOCKER_API_VERSION / api.version 都改不动（策略内写死）。
+            -->
+            <dependency>
+                <groupId>org.testcontainers</groupId>
+                <artifactId>testcontainers-bom</artifactId>
+                <version>${testcontainers.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+
+            <dependency>
+                <groupId>cn.hutool</groupId>
+                <artifactId>hutool-all</artifactId>
+                <version>${hutool.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.baomidou</groupId>
+                <artifactId>mybatis-plus-spring-boot4-starter</artifactId>
+                <version>${mybatis-plus.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.baomidou</groupId>
+                <artifactId>mybatis-plus-jsqlparser</artifactId>
+                <version>${mybatis-plus.version}</version>
+            </dependency>
+            <!--
+              指标表达式校验用。只用来"读出 SQL 引用了哪些表、是不是只读"，
+              绝不改写 SQL——见 docs/adr/0005。
+            -->
+            <dependency>
+                <groupId>com.github.jsqlparser</groupId>
+                <artifactId>jsqlparser</artifactId>
+                <version>${jsqlparser.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.projectlombok</groupId>
+                <artifactId>lombok</artifactId>
+                <version>${lombok.version}</version>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+
+    <build>
+        <pluginManagement>
+            <plugins>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-compiler-plugin</artifactId>
+                    <configuration>
+                        <source>${java.version}</source>
+                        <target>${java.version}</target>
+                        <parameters>true</parameters>
+                        <annotationProcessorPaths>
+                            <path>
+                                <groupId>org.projectlombok</groupId>
+                                <artifactId>lombok</artifactId>
+                                <version>${lombok.version}</version>
+                            </path>
+                        </annotationProcessorPaths>
+                    </configuration>
+                </plugin>
+                <plugin>
+                    <groupId>org.springframework.boot</groupId>
+                    <artifactId>spring-boot-maven-plugin</artifactId>
+                </plugin>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <configuration>
+                        <!--
+                          -Xshare:off + EnableDynamicAgentLoading：Mockito 在 JDK 21 上
+                          动态挂 agent，关掉 CDS 才能挂上去。少了这两项，测试会报
+                          "Could not initialize plugin: interface org.mockito.plugins.MockMaker"
+                        -->
+                        <argLine>-Xshare:off -XX:+EnableDynamicAgentLoading</argLine>
+                    </configuration>
+                </plugin>
+            </plugins>
+        </pluginManagement>
+    </build>
+</project>

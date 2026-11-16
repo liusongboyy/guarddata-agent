@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>com.liusongboyy.guarddata</groupId>
+        <artifactId>guarddata-agent</artifactId>
+        <version>1.0.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>guarddata-service</artifactId>
+    <packaging>jar</packaging>
+    <name>guarddata-service</name>
+    <description>API 服务：管理台 API、数据源与元数据、检查查询</description>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.liusongboyy.guarddata</groupId>
+            <artifactId>guarddata-identity-client</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.liusongboyy.guarddata</groupId>
+            <artifactId>guarddata-engine</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.liusongboyy.guarddata</groupId>
+            <artifactId>guarddata-common-mybatis</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.liusongboyy.guarddata</groupId>
+            <artifactId>guarddata-common-redis</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-oauth2-resource-server</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-webmvc</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.security</groupId>
+            <artifactId>spring-security-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+        </plugins>
+    </build>
+</project>

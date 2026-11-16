@@ -1,0 +1,57 @@
+server:
+  port: ${SERVICE_PORT:9081}
+
+spring:
+  application:
+    name: guarddata-service
+
+  datasource:
+    url: jdbc:mysql://${MYSQL_HOST:127.0.0.1}:${MYSQL_PORT:13307}/${MYSQL_DB:guarddata_ask}?characterEncoding=UTF-8&useUnicode=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai
+    username: ${MYSQL_USER:root}
+    password: ${MYSQL_PASSWORD:root}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      maximum-pool-size: 10
+      pool-name: guard-service-pool
+
+  data:
+    redis:
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:16380}
+      password: ${REDIS_PASSWORD:}
+      timeout: 2s
+
+  # **刻意不配 spring.security.oauth2.resourceserver**。
+  # 内省走 IamClientConfig 里的 IamIntrospector（/iam/principal，
+  # 因为标准 /oauth2/introspect 拿不到角色与组织）。
+  # 配了 opaquetoken.introspection-uri 会让 Boot 4 的自动配置去建 reactive 内省器，
+  # 而本服务没有 webflux——启动报 BodyInserter 缺失，错因很远
+
+guarddata:
+  iam:
+    base-url: ${IAM_BASE_URL:http://127.0.0.1:9082}
+    # 内省缓存。角色变更最多延迟这么久生效
+    introspect-cache-seconds: 30
+  engine:
+    datasource:
+      # **没有默认值**：共用默认密钥等于任何人都能解密数据源密码。
+      # 生成：openssl rand -base64 32
+      secret: ${GUARD_ENGINE_DS_SECRET:}
+  # 检查执行的并发与超时。M1 起用到
+  check:
+    timeout-seconds: ${GUARD_CHECK_TIMEOUT_SECONDS:120}
+    max-concurrent-per-datasource: ${GUARD_CHECK_MAX_CONCURRENT_PER_DATASOURCE:2}
+
+logging:
+  level:
+    root: INFO
+    com.liusongboyy.guarddata: INFO
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never

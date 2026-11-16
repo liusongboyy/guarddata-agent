@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>com.liusongboyy.guarddata</groupId>
+        <artifactId>guarddata-agent</artifactId>
+        <version>1.0.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>guarddata-identity-client</artifactId>
+    <packaging>jar</packaging>
+    <name>guarddata-identity-client</name>
+    <description>
+        给资源服务器（service、channel）用：把 IAM 的不透明令牌换成主体。
+        含 Redis 缓存；拿不到就拒绝（fail-closed），绝不回落成放行。
+
+        它只认 OAuth 2.1 内省端点，**与 IAM 部署在哪无关**——
+        这正是 ADR-0004「自建 IAM 是可逆选择」的技术依据：
+        将来要与别的系统共用 IAM，只需改 base-url。
+    </description>
+
+    <dependencies>
+        <!-- OpaqueTokenIntrospector 接口在这里 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-oauth2-resource-server</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-webmvc</artifactId>
+        </dependency>
+        <!-- 缓存：可选。没有 Redis 时传 null 也能工作，只是每次都问 IAM -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-redis</artifactId>
+            <optional>true</optional>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+</project>

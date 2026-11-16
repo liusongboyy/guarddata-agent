@@ -1,0 +1,56 @@
+server:
+  port: ${GATEWAY_PORT:9080}
+
+spring:
+  application:
+    name: guarddata-gateway
+
+  data:
+    redis:
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:16380}
+      password: ${REDIS_PASSWORD:}
+      timeout: 2s
+
+  security:
+    oauth2:
+      client:
+        registration:
+          guarddata:
+            # BFF 是机密客户端，走授权码 + PKCE
+            provider: guarddata-iam
+            client-id: ${IAM_BFF_ID:guarddata-web-bff}
+            client-secret: ${IAM_BFF_SECRET:}
+            authorization-grant-type: authorization_code
+            redirect-uri: ${GATEWAY_BFF_REDIRECT_URI:http://127.0.0.1:9080/bff/callback}
+            scope: guard.read,guard.write
+        provider:
+          guarddata-iam:
+            # 必须与 IAM 的 issuer 一致，否则发现文档拉不到
+            issuer-uri: ${IAM_ISSUER:http://127.0.0.1:9082}
+
+  cloud:
+    gateway:
+      server:
+        webflux:
+          routes:
+            # 浏览器只跟网关对话；service 不对外暴露。
+            # 这样令牌被留在网关（BFF），XSS 拿不到
+            - id: guard-service
+              uri: ${SERVICE_BASE_URL:http://127.0.0.1:9081}
+              predicates:
+                - Path=/api/guard/**
+
+logging:
+  level:
+    root: INFO
+    com.liusongboyy.guarddata: INFO
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
