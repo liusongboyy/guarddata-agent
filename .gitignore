@@ -9,3 +9,4 @@ target/
 # 前端依赖与产物。产物由 npm run build 生成后**要提交**
 # （Maven 不构建前端，删掉它们 clone 下来就是白屏），但 node_modules 不提交
 node_modules/
+.gstack/

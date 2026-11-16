@@ -1,0 +1,74 @@
+/**
+ * 会话状态。
+ *
+ * ## 前端不持有令牌
+ *
+ * BFF 模式下登录由网关完成，浏览器只有会话 Cookie。
+ * 前端唯一需要知道的是"这个会话还活着吗"——用 `/bff/me` 判断。
+ *
+ * ## 为什么不用 localStorage 存登录态
+ *
+ * localStorage 的"已登录"标记与真实会话是两份状态，迟早会不一致：
+ * 会话过期了但标记还在，用户看到界面却每个请求都 401。
+ * 以 `/bff/me` 的响应为唯一真相。
+ */
+import { readonly, ref } from 'vue'
+
+export interface SessionUser {
+  subject: string
+  name: string
+}
+
+const user = ref<SessionUser | null>(null)
+const checked = ref(false)
+
+/** 当前用户。未登录为 null。 */
+export const currentUser = readonly(user)
+
+/** 是否已经检查过一次（避免首屏闪一下登录页）。 */
+export const sessionChecked = readonly(checked)
+
+/**
+ * 检查会话。
+ *
+ * @returns 是否已登录
+ */
+export async function checkSession(): Promise<boolean> {
+  try {
+    const res = await fetch('/bff/me', {
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+    })
+    if (res.status === 401) {
+      user.value = null
+      return false
+    }
+    if (!res.ok) {
+      // 网关不可达等情况：当成未登录，但不要让页面卡在空白
+      user.value = null
+      return false
+    }
+    const body = (await res.json()) as { authenticated?: boolean; subject?: string; name?: string }
+    if (body.authenticated) {
+      user.value = { subject: body.subject ?? '', name: body.name ?? '' }
+      return true
+    }
+    user.value = null
+    return false
+  } catch {
+    user.value = null
+    return false
+  } finally {
+    checked.value = true
+  }
+}
+
+/** 跳转登录。开发环境走网关的简化登录端点（见网关的 DevLoginController）。 */
+export function login(redirect = window.location.pathname) {
+  window.location.href = `/login?redirect=${encodeURIComponent(redirect)}`
+}
+
+/** 退出。 */
+export function logout() {
+  window.location.href = '/bff/logout'
+}

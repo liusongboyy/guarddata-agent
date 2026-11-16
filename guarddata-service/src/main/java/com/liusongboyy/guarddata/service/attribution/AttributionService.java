@@ -54,7 +54,7 @@ import java.util.Map;
  * </ol>
  */
 @Service
-public class AttributionService implements com.liusongboyy.guarddata.service.incident.IncidentService.AttributionTrigger {
+public class AttributionService implements com.liusongboyy.guarddata.service.incident.AttributionTrigger {
 
     private static final Logger log = LoggerFactory.getLogger(AttributionService.class);
 

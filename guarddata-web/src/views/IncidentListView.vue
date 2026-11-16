@@ -1,0 +1,220 @@
+<script setup lang="ts">
+/**
+ * 事件列表。
+ *
+ * 默认只显示待处理（OPEN）：**打开系统时最先要看的是"有什么要处理"**，
+ * 而把已解决的混进来会让列表变长、真正的待办被淹没。
+ */
+import { computed, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
+import { listIncidents } from '../api/guard'
+import type { Incident, IncidentStatus } from '../api/types'
+import {
+  formatTime,
+  humanizeDuration,
+  incidentStyle,
+  severityStyle,
+} from '../api/verdict'
+import AsyncBlock from '../components/AsyncBlock.vue'
+import DataTable from '../components/DataTable.vue'
+import PageHeader from '../components/PageHeader.vue'
+import StatusBadge from '../components/StatusBadge.vue'
+
+const router = useRouter()
+
+const incidents = ref<Incident[]>([])
+const loading = ref(true)
+const error = ref<unknown>(null)
+const statusFilter = ref<IncidentStatus | null>('OPEN')
+
+const FILTERS: { value: IncidentStatus | null; label: string }[] = [
+  { value: 'OPEN', label: '待处理' },
+  { value: 'ACKNOWLEDGED', label: '处理中' },
+  { value: 'RESOLVED', label: '已解决' },
+  { value: 'IGNORED', label: '已忽略' },
+  { value: null, label: '全部' },
+]
+
+async function load() {
+  loading.value = true
+  error.value = null
+  try {
+    incidents.value = await listIncidents(statusFilter.value, 100)
+  } catch (e) {
+    error.value = e
+  } finally {
+    loading.value = false
+  }
+}
+
+function pick(status: IncidentStatus | null) {
+  statusFilter.value = status
+  void load()
+}
+
+onMounted(load)
+
+/** 事件持续时长（分钟）。人看到"持续 6 小时"比看到两个时间戳更容易判断严重性。 */
+function durationMinutes(i: Incident): number {
+  const from = new Date(i.fromTs).getTime()
+  const to = new Date(i.toTs).getTime()
+  if (!Number.isFinite(from) || !Number.isFinite(to)) return 0
+  return Math.max(0, (to - from) / 60000)
+}
+
+const summary = computed(() => {
+  if (loading.value || error.value) return ''
+  if (incidents.value.length === 0) {
+    return statusFilter.value === 'OPEN'
+      ? '当前没有待处理的事件'
+      : '这个筛选下没有事件'
+  }
+  return `共 ${incidents.value.length} 个事件`
+})
+</script>
+
+<template>
+  <PageHeader
+    title="事件"
+    description="需要人处理的数据质量问题。同一张表的多个指标在时间窗内同时异常时合并为一个事件。"
+  />
+
+  <div class="filters" role="group" aria-label="按状态筛选">
+    <button
+      v-for="f in FILTERS"
+      :key="String(f.value)"
+      type="button"
+      class="chip"
+      :class="{ 'chip--on': statusFilter === f.value }"
+      :aria-pressed="statusFilter === f.value"
+      @click="pick(f.value)"
+    >
+      {{ f.label }}
+    </button>
+    <span class="filters__spacer" />
+    <span v-if="summary" class="filters__summary">{{ summary }}</span>
+  </div>
+
+  <AsyncBlock :loading="loading" :error="error" @retry="load">
+    <DataTable v-if="incidents.length > 0" interactive>
+      <template #head>
+        <tr>
+          <th style="width: 70px">严重度</th>
+          <th style="width: 92px">状态</th>
+          <th>事件</th>
+          <th style="width: 74px" class="right">异常数</th>
+          <th style="width: 132px">起始</th>
+          <th style="width: 96px">持续</th>
+        </tr>
+      </template>
+      <template #body>
+        <tr
+          v-for="i in incidents"
+          :key="i.id"
+          @click="router.push({ name: 'incident-detail', params: { id: i.id } })"
+        >
+          <td>
+            <StatusBadge :style="severityStyle(i.severity)" size="sm" />
+          </td>
+          <td>
+            <StatusBadge :style="incidentStyle(i.status)" size="sm" />
+          </td>
+          <td>
+            <span class="title">{{ i.title }}</span>
+            <span v-if="i.ignoreReason" class="ignore-reason">
+              忽略原因：{{ i.ignoreReason }}
+            </span>
+          </td>
+          <td class="num right">{{ i.anomalyCount }}</td>
+          <td class="num faint">{{ formatTime(i.fromTs) }}</td>
+          <td class="num faint">
+            {{ durationMinutes(i) > 0 ? humanizeDuration(durationMinutes(i)) : '单点' }}
+          </td>
+        </tr>
+      </template>
+    </DataTable>
+
+    <div v-else class="empty">
+      <p class="empty__title">没有事件</p>
+      <p class="empty__hint">
+        事件由检查执行产生。若还没有任何事件，先确认「检查」页里的检查已经跑过。
+      </p>
+    </div>
+  </AsyncBlock>
+</template>
+
+<style scoped>
+.filters {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  margin-bottom: var(--sp-3);
+}
+
+.filters__spacer {
+  flex: 1;
+}
+
+.filters__summary {
+  font-size: var(--text-sm);
+  color: var(--ink-faint);
+}
+
+.chip {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-soft);
+  padding: 3px 11px;
+  border-radius: 999px;
+  font-size: var(--text-sm);
+  transition: all var(--dur-fast) var(--ease);
+}
+
+.chip:hover {
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.chip--on {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--paper);
+  font-weight: 550;
+}
+
+.title {
+  display: block;
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.ignore-reason {
+  display: block;
+  font-size: var(--text-xs);
+  color: var(--ink-faint);
+  margin-top: 1px;
+}
+
+.right {
+  text-align: right;
+}
+
+.empty {
+  padding: var(--sp-7) var(--sp-5);
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-lg);
+  text-align: center;
+}
+
+.empty__title {
+  font-weight: 550;
+  margin-bottom: var(--sp-1);
+}
+
+.empty__hint {
+  font-size: var(--text-sm);
+  color: var(--ink-faint);
+  max-width: 46ch;
+  margin: 0 auto;
+}
+</style>

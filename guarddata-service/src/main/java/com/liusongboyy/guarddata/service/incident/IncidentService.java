@@ -51,26 +51,29 @@ public class IncidentService {
     private final IncidentMapper mapper;
     private final IncidentProperties props;
     private final AlertDispatcher dispatcher;
-    private final AttributionTrigger attribution;
+    /**
+     * 归因触发端口。
+     *
+     * <p><strong>用 {@link ObjectProvider} 而不是直接注入接口。</strong>
+     * 直接注入 {@code AttributionTrigger} 时 Spring 报「找到 2 个候选 Bean」——
+     * 除 {@code AttributionService} 外还有一个叫 {@code attributionTrigger} 的。
+     * 那个多余候选来自接口本身被当成了候选类型（Spring 6 的行为），
+     * 而报错信息完全不指向真实原因。
+     *
+     * <p>{@code ObjectProvider} 按**类型**延迟解析，绕开了按参数名推断 Bean 名
+     * 的那条路径，也就绕开了这个歧义。同时它天然解决了循环依赖：
+     * {@code AttributionService} 依赖 {@code IncidentMapper}，
+     * 而本类需要触发它——直接构造注入会形成环。
+     */
+    private final org.springframework.beans.factory.ObjectProvider<AttributionTrigger> attribution;
 
     public IncidentService(IncidentMapper mapper, IncidentProperties props,
-                           AlertDispatcher dispatcher, AttributionTrigger attribution) {
+                           AlertDispatcher dispatcher,
+                           org.springframework.beans.factory.ObjectProvider<AttributionTrigger> attribution) {
         this.mapper = mapper;
         this.props = props;
         this.dispatcher = dispatcher;
         this.attribution = attribution;
-    }
-
-    /**
-     * 归因触发端口。
-     *
-     * <p>抽成接口而不是直接注入 {@code AttributionService}：后者又依赖
-     * {@code IncidentMapper}，直接注入会在 Spring 里形成循环依赖。
-     * 而接口只有一个方法，也不增加理解成本。
-     */
-    public interface AttributionTrigger {
-        /** 归因一个事件。**不应抛异常**——归因是增强，失败不影响告警。 */
-        void attribute(long incidentId);
     }
 
     /** 一轮合并的结果。Scheduler 与手工触发都用它。 */

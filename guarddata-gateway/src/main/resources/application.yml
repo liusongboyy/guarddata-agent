@@ -41,6 +41,14 @@ spring:
               predicates:
                 - Path=/api/guard/**
 
+            # 管理台前端。**必须也走网关**：浏览器只跟网关对话，
+            # service 不对外暴露（见 GatewaySecurityConfig 的类注释）。
+            # 前端产物由 service 的 static 目录提供，所以这条路由指向同一个 uri
+            - id: guard-web
+              uri: ${SERVICE_BASE_URL:http://127.0.0.1:9081}
+              predicates:
+                - Path=/app/**,/app
+
 logging:
   level:
     root: INFO

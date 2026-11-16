@@ -1,0 +1,155 @@
+/**
+ * 后端 DTO 的 TypeScript 镜像。
+ *
+ * ## 为什么手写而不是生成
+ *
+ * 生成的类型会把后端的每个实现细节都带过来（包括不该暴露字段的），
+ * 而前端真正关心的是「契约」。手写一份是**有意的重复**：
+ * 它使得后端改字段时前端不会静默跟着变——而是编译不过。
+ *
+ * ## 时间一律是 string
+ *
+ * 后端发的是 `LocalDateTime` 的 ISO 文本（无时区）。前端不解析成 Date
+ * 再格式化，因为那会把"业务时间"当成"时刻"处理，而它们不是一回事
+ * （补跑历史分区时两者相差很远）。
+ */
+
+/** 判定状态。与 engine 的 VerdictStatus 对应。 */
+export type VerdictStatus =
+  | 'PASS'
+  | 'WARN'
+  | 'FAIL'
+  | 'ERROR'
+  | 'OBSERVING'
+  | 'SKIP_RECORD_ONLY'
+
+/** 事件状态。 */
+export type IncidentStatus = 'OPEN' | 'ACKNOWLEDGED' | 'RESOLVED' | 'IGNORED'
+
+/** 严重度。 */
+export type Severity = 'LOW' | 'MEDIUM' | 'HIGH'
+
+/** 置信度。 */
+export type Confidence = 'LOW' | 'MEDIUM' | 'HIGH'
+
+/** 归因状态。四个取值刻意区分，见 architecture §4.2。 */
+export type AttributionStatus =
+  | 'COMPLETE'
+  | 'PARTIAL'
+  | 'FAILED'
+  | 'NOT_APPLICABLE'
+
+export interface Datasource {
+  id: number
+  name: string
+  dbType: string
+  driverClass: string
+  url: string
+  username: string | null
+  enabled: boolean
+  hasPassword: boolean
+}
+
+export interface DatasourceSaveRequest {
+  name: string
+  dbType: string
+  driverClass: string
+  url: string
+  username?: string | null
+  /** 三种取值：null=不改 / 非空=设为该值 / ""=清空 */
+  password?: string | null
+  enabled?: boolean
+}
+
+export interface ConnectionTestResult {
+  ok: boolean
+  message: string
+  durationMs: number
+}
+
+export interface Check {
+  id: number
+  tableId: number
+  name: string
+  kind: string
+  columnName: string | null
+  metricJson: string
+  detectJson: string
+  caliber: string
+  severity: string
+  enabled: boolean
+  source: string
+  /** 配置解析失败时的说明；正常为 null */
+  parseError: string | null
+}
+
+export interface RunResult {
+  runId: number
+  checkId: number
+  ts: string
+  status: VerdictStatus
+  value: number | null
+  baselineDesc: string
+  triggeredBy: string
+  sql: string
+  metricPointWritten: boolean
+  anomalyId: number | null
+}
+
+export interface Incident {
+  id: number
+  tableId: number
+  severity: Severity
+  status: IncidentStatus
+  fromTs: string
+  toTs: string
+  anomalyCount: number
+  title: string
+  ignoreReason: string | null
+  lastPushedAt: string | null
+  acknowledgedAt: string | null
+  resolvedAt: string | null
+}
+
+export interface Anomaly {
+  id: number
+  checkId: number
+  tableId: number
+  runId: number
+  ts: string
+  detectedAt: string
+  severity: Severity
+  kind: string
+  monitoringFailure: boolean
+  currentValue: string | null
+  baselineCenter: string | null
+  deviation: number | null
+  score: number | null
+  scoreKind: string | null
+  confidence: Confidence | null
+  incidentId: number | null
+}
+
+export interface IncidentDetail {
+  incident: Incident
+  anomalies: Anomaly[]
+}
+
+export interface Attribution {
+  id: number
+  incidentId: number
+  anomalyId: number
+  status: AttributionStatus
+  stopReason: string | null
+  findingsJson: string | null
+  planJson: string | null
+  durationMs: number
+}
+
+/** findings_json 解析后的形状。与 engine 的 Finding 对应。 */
+export interface Finding {
+  layer: 'L1' | 'L2' | 'L3' | 'L4'
+  statement: string
+  sourceRef: string
+  evidence: Record<string, string | number>
+}

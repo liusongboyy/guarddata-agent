@@ -1,0 +1,128 @@
+/* ═══════════════ 全局基线 ═══════════════ */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: var(--text-base);
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* 数字一律等宽：数据工具的核心要求。比例字体下
+ * "1234000" 与 "1236000" 位数对不齐，扫一眼看不出差异 */
+.num,
+td.num,
+.mono,
+code,
+pre {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+}
+
+h1, h2, h3, h4 {
+  margin: 0;
+  font-weight: 600;
+  letter-spacing: -0.011em;
+  line-height: 1.3;
+}
+
+h1 { font-size: var(--text-xl); }
+h2 { font-size: var(--text-lg); }
+h3 { font-size: var(--text-md); }
+
+p { margin: 0; }
+
+a {
+  color: var(--accent);
+  text-decoration: none;
+  text-underline-offset: 2px;
+}
+
+a:hover { text-decoration: underline; }
+
+/* 焦点圈：键盘可达性，不做成描边圆角块而是贴合控件的细环 */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-radius: 2px;
+}
+
+button {
+  font: inherit;
+  cursor: pointer;
+}
+
+code {
+  font-size: 0.92em;
+  background: var(--surface-sunk);
+  padding: 0.1em 0.34em;
+  border-radius: 2px;
+}
+
+pre {
+  margin: 0;
+  overflow: auto;
+  background: var(--surface-sunk);
+  padding: var(--sp-3);
+  border-radius: var(--radius);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+/* 减少动效偏好：所有过渡归零，但不隐藏内容 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ── 通用工具类：刻意保持很少，组件样式各归其位 ── */
+
+.stack     { display: flex; flex-direction: column; }
+.row       { display: flex; align-items: center; }
+.row-gap-2 { gap: var(--sp-2); }
+.row-gap-3 { gap: var(--sp-3); }
+.grow      { flex: 1; min-width: 0; }
+
+.muted     { color: var(--ink-soft); }
+.faint     { color: var(--ink-faint); }
+.small     { font-size: var(--text-sm); }
+.tiny      { font-size: var(--text-xs); }
+
+/* 数值偏离的方向色。语义与判定状态分开：
+ * 偏离是"往哪边变"，判定是"算不算问题"。 */
+.neg { color: var(--fail); }
+.pos { color: var(--pass); }
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}

@@ -168,7 +168,7 @@ class CheckRunServiceIT {
                 incidentProps, tableMapper, checkMapper,
                 template.getMapper(com.liusongboyy.guarddata.service.attribution.AttributionMapper.class));
         IncidentService incidentService = new IncidentService(incidentMapper,
-                incidentProps, dispatcher, id -> { /* 测试里不归因 */ });
+                incidentProps, dispatcher, noAttribution());
 
         service = new CheckRunService(checkMapper, tableMapper, datasourceMapper, pointMapper,
                 new CheckSpecParser(om), executor, om, incidentService);
@@ -422,5 +422,21 @@ class CheckRunServiceIT {
                 }
             }
         }
+    }
+
+    /** 测试里不归因：归因会打真业务库，而这两个 IT 只验证合并/执行本身。 */
+    private static org.springframework.beans.factory.ObjectProvider<
+            com.liusongboyy.guarddata.service.incident.AttributionTrigger> noAttribution() {
+        return new org.springframework.beans.factory.ObjectProvider<>() {
+            @Override
+            public com.liusongboyy.guarddata.service.incident.AttributionTrigger getObject() {
+                return null;
+            }
+
+            @Override
+            public com.liusongboyy.guarddata.service.incident.AttributionTrigger getIfAvailable() {
+                return null;
+            }
+        };
     }
 }

@@ -36,6 +36,16 @@ public class SecurityConfig {
         http
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers("/actuator/health", "/error").permitAll()
+                        // 前端静态资源必须放行。
+                        //
+                        // **不放行的症状不是 401 而是白屏**：浏览器先请求 /app/，
+                        // 拿到 401 就不会再去取 assets，控制台只有一个失败的文档请求。
+                        // 而静态资源本身没有秘密（源码都在浏览器里），
+                        // 真正的保护在 /api/** 上——每个数据请求仍要求 Bearer 令牌。
+                        //
+                        // 这也与网关的分工一致：网关判"登录了没有"，
+                        // service 判"能做什么"。静态资源不需要后者。
+                        .requestMatchers("/app/**", "/app").permitAll()
                         // 其余一律要求认证。具体的功能权限由各方法上的
                         // @PreAuthorize 判——这里只保证"至少是已登录的人"
                         .anyRequest().authenticated())
