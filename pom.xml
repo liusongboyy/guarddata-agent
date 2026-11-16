@@ -179,6 +179,23 @@
                         <argLine>-Xshare:off -XX:+EnableDynamicAgentLoading</argLine>
                     </configuration>
                 </plugin>
+                <!--
+                  *IT（Testcontainers 真库测试）走 failsafe，surefire 只跑 *Test。
+                  理由不是命名洁癖：真库测试要拉容器、几十秒起步，
+                  夹在单元测试里会让 `mvn test` 从 2 秒变成 2 分钟，
+                  于是大家开始跳过测试。`mvn verify` 才跑它们。
+
+                  注意：pluginManagement 里的 <executions> **不会**生效，
+                  所以需要在各模块 <build><plugins> 里显式声明一遍。
+                  见 guarddata-engine/pom.xml。
+                -->
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-failsafe-plugin</artifactId>
+                    <configuration>
+                        <argLine>-Xshare:off -XX:+EnableDynamicAgentLoading</argLine>
+                    </configuration>
+                </plugin>
             </plugins>
         </pluginManagement>
     </build>

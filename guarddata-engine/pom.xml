@@ -63,4 +63,26 @@
             <scope>test</scope>
         </dependency>
     </dependencies>
+
+    <build>
+        <plugins>
+            <!--
+              *IT 走 failsafe（真库测试，Testcontainers），归一化到 verify 阶段。
+              必须在这里显式声明：根 pom 的 pluginManagement 里写的
+              <executions> 不生效，只提供版本与 configuration。
+            -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-failsafe-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>integration-test</goal>
+                            <goal>verify</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
 </project>

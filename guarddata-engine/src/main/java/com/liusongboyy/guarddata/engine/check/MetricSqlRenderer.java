@@ -1,0 +1,196 @@
+package com.liusongboyy.guarddata.engine.check;
+
+import com.liusongboyy.guarddata.engine.datasource.RenderedSql;
+import com.liusongboyy.guarddata.engine.datasource.dialect.SqlDialect;
+
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * 把指标渲染成可执行的 SQL。**系统是唯一生成时间条件的作者。**
+ *
+ * <h2>时间窗口由系统注入，人不能覆盖（ADR-0005）</h2>
+ *
+ * <p>这是整个渲染器存在的首要理由。如果让人在 {@code filter} 里写时间条件，
+ * 一句 {@code dt < '2020-01-01'} 会让检查永远查空，而状态显示 {@code PASS}——
+ * 数据"健康"得很，只是根本没查。所以时间条件只在这里生成，
+ * 且用参数而不是字面量。
+ *
+ * <h2>左闭右开</h2>
+ *
+ * <p>{@code >= start AND < end}。闭区间会在分区边界上重复计入（或漏掉），
+ * 而且各库行为一致地"看起来对"——错误方向是数值偏大，
+ * 而偏大 1 行的异常在 100 万行的表上永远看不出来。
+ *
+ * <h2>为什么 {@code freshness} 不用 {@code NOW()}</h2>
+ *
+ * <p>补跑历史分区时 {@code NOW()} 会算出"延迟 400 天"的荒谬结论。
+ * 基准必须是业务时间（分区右边界），由参数注入。
+ *
+ * <h2>标识符一律走方言引用</h2>
+ *
+ * <p>见 {@link SqlDialect#quoteQualified}：不加引号时同一份元数据在
+ * MySQL / PostgreSQL / Oracle 上会解析成三个不同的名字。
+ */
+public final class MetricSqlRenderer {
+
+    private final SqlDialect dialect;
+
+    public MetricSqlRenderer(SqlDialect dialect) {
+        if (dialect == null) {
+            throw new IllegalArgumentException("方言不能为空");
+        }
+        this.dialect = dialect;
+    }
+
+    /** 表行数。 */
+    public RenderedSql rowCount(String table, String timeColumn, LocalDate targetDay,
+                                String samplePredicate) {
+        return aggregate("COUNT(*)", table, timeColumn, targetDay, samplePredicate);
+    }
+
+    /**
+     * 列空值率。
+     *
+     * <p>分母是 {@code COUNT(*)} 而不是 {@code COUNT(col)}——后者会把
+     * NULL 行排除，算出 0%（看起来完美，实际全是空值）。
+     */
+    public RenderedSql nullRate(String table, String timeColumn, String column,
+                                LocalDate targetDay, String samplePredicate) {
+        String col = dialect.quoteIdentifier(column);
+        return aggregate("SUM(CASE WHEN %s IS NULL THEN 1 ELSE 0 END) / COUNT(*)".formatted(col),
+                table, timeColumn, targetDay, samplePredicate);
+    }
+
+    /** 列唯一值数。 */
+    public RenderedSql distinctCount(String table, String timeColumn, String column,
+                                     LocalDate targetDay, String samplePredicate) {
+        String col = dialect.quoteIdentifier(column);
+        return aggregate("COUNT(DISTINCT %s)".formatted(col),
+                table, timeColumn, targetDay, samplePredicate);
+    }
+
+    /**
+     * 数据延迟（秒）：目标分区结束时间 − 时间列最大值。
+     *
+     * <p>参数里带目标分区右边界。用 {@code NOW()} 会让补跑历史分区
+     * 得到"延迟 400 天"的荒谬结论。
+     *
+     * <p>时间列为空（表里一行都没有）时返回 NULL——它不是 0 秒延迟，
+     * 是"没有数据"。上层要能把 NULL 转成 {@code ERROR} 而不是 {@code PASS}。
+     */
+    /**
+     * @param targetDay 目标分区的**右边界**（即业务时间的上界），与时间列最大值比较
+     */
+    public RenderedSql freshnessSeconds(String table, String timeColumn, LocalDate targetDay) {
+        return freshnessSeconds(table, null, timeColumn, targetDay);
+    }
+
+    /**
+     * @param schema 可为 null
+     *
+     * <p>**刻意只有一个接受目标分区的方法。** 早先还写过一个接受
+     * {@code String targetDay} 的重载，结果两个相邻签名能让"时间列"与"目标日期"
+     * 互相误传——参数类型都是 String 时编译器不管，运行时报
+     * {@code DateTimeParseException}，而错误信息指向日期格式而不是传错位置的实参。
+     */
+    public RenderedSql freshnessSeconds(String table, String schema, String timeColumn,
+                                        LocalDate targetDay) {
+        if (timeColumn == null || timeColumn.isBlank()) {
+            throw new IllegalArgumentException(
+                    "数据延迟检查必须声明时间列——没有时间列就算不出延迟");
+        }
+        if (targetDay == null) {
+            throw new IllegalArgumentException("数据延迟检查必须给出目标分区");
+        }
+        String col = dialect.quoteIdentifier(timeColumn);
+        // 延迟秒数交给数据库算差值，语言中立：各家 timeDiffToNumber 都能算
+        String diff = dialect.timeDiffToNumber("SECOND",
+                "MAX(" + col + ")", "?");
+        List<Object> params = new ArrayList<>(1);
+        params.add(targetDay.toString());
+        return new RenderedSql(
+                "SELECT %s FROM %s".formatted(diff, tableRef(schema, table)), params);
+    }
+
+    /** 枚举值集合。返回多行，不是单值。 */
+    public RenderedSql enumSet(String table, String timeColumn, String column,
+                               LocalDate targetDay, String samplePredicate) {
+        String col = dialect.quoteIdentifier(column);
+        StringBuilder sql = new StringBuilder("SELECT DISTINCT ")
+                .append(col).append(" AS v FROM ").append(dialect.quoteIdentifier(table));
+        List<Object> params = new ArrayList<>(2);
+        appendWhere(sql, params, timeColumn, targetDay, samplePredicate);
+        sql.append(" AND ").append(col).append(" IS NOT NULL ORDER BY v");
+        return new RenderedSql(sql.toString(), params);
+    }
+
+    /**
+     * 通用聚合。
+     *
+     * @param aggregateExpr 已经是合法 SQL 的聚合表达式；各方法自己负责其中的标识符引用
+     */
+    private RenderedSql aggregate(String aggregateExpr, String table, String timeColumn,
+                                  LocalDate targetDay, String samplePredicate) {
+        StringBuilder sql = new StringBuilder("SELECT ")
+                .append(aggregateExpr).append(" AS v FROM ")
+                .append(dialect.quoteIdentifier(table));
+        List<Object> params = new ArrayList<>(2);
+        appendWhere(sql, params, timeColumn, targetDay, samplePredicate);
+        return new RenderedSql(sql.toString(), params);
+    }
+
+    /**
+     * 追加 WHERE。
+     *
+     * <p>时间条件与采样谓词用 {@code AND} 连接。全量时只出时间条件；
+     * 快照表（{@code timeColumn=null}）时没有 WHERE——
+     * 但采样谓词仍然要加，否则快照表无法采样。
+     */
+    private void appendWhere(StringBuilder sql, List<Object> params,
+                             String timeColumn, LocalDate targetDay, String samplePredicate) {
+        boolean hasTime = timeColumn != null && !timeColumn.isBlank();
+        boolean hasSample = samplePredicate != null && !samplePredicate.isBlank();
+
+        if (hasTime && targetDay == null) {
+            // 有时间列却不给目标分区：调用方以为有时间列，配置不一致。
+            // 静默不加条件会变成全表扫描，而那是 ADR-0003 明令禁止的
+            throw new IllegalArgumentException("声明了时间列就必须给出目标分区");
+        }
+        if (!hasTime && targetDay != null) {
+            // 反过来的不一致：给了目标分区却没声明时间列。
+            // 静默忽略会让调用方以为按分区查了，而实际是全表——
+            // 症状是"检查越来越慢"，几个月后才有人发现
+            throw new IllegalArgumentException(
+                    "给了目标分区却未声明时间列：调用方以为有时间列，配置不一致");
+        }
+        if (!hasTime && !hasSample) {
+            return;
+        }
+
+        sql.append(" WHERE ");
+        boolean first = true;
+        if (hasTime) {
+            String col = dialect.quoteIdentifier(timeColumn);
+            // 左闭右开
+            sql.append(col).append(" >= ? AND ").append(col).append(" < ?");
+            params.add(targetDay.toString());
+            params.add(targetDay.plusDays(1).toString());
+            first = false;
+        }
+        if (hasSample) {
+            if (!first) {
+                sql.append(" AND ");
+            }
+            sql.append(samplePredicate);
+        }
+    }
+
+    private String tableRef(String schema, String table) {
+        if (schema == null || schema.isBlank()) {
+            return dialect.quoteIdentifier(table);
+        }
+        return dialect.quoteQualified(schema + "." + table);
+    }
+}
