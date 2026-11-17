@@ -73,7 +73,8 @@ public class CheckRunService {
 
     public CheckRunService(CheckMapper checkMapper, TableMapper tableMapper,
                            DatasourceMapper datasourceMapper, MetricPointMapper pointMapper,
-                           CheckSpecParser parser, QueryExecutor executor, ObjectMapper json,
+                           CheckSpecParser parser, @org.springframework.beans.factory.annotation.Qualifier("engineQueryExecutor")
+            QueryExecutor executor, ObjectMapper json,
                            IncidentService incidentService) {
         this.checkMapper = checkMapper;
         this.tableMapper = tableMapper;

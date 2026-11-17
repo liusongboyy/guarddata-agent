@@ -71,7 +71,8 @@ public class AttributionService implements com.liusongboyy.guarddata.service.inc
 
     public AttributionService(IncidentMapper incidentMapper, AttributionMapper mapper,
                               TableMapper tableMapper, CheckMapper checkMapper,
-                              DatasourceMapper datasourceMapper, QueryExecutor executor) {
+                              DatasourceMapper datasourceMapper, @org.springframework.beans.factory.annotation.Qualifier("engineQueryExecutor")
+            QueryExecutor executor) {
         this.incidentMapper = incidentMapper;
         this.mapper = mapper;
         this.tableMapper = tableMapper;

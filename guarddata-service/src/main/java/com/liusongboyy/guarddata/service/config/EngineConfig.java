@@ -79,7 +79,7 @@ public class EngineConfig {
             String enc = mapper.selectPasswordEnc(datasourceId);
             String password = enc == null ? null : enginePasswordCipher.decrypt(enc);
             return new EsSqlExecutor.EsConnection(
-                    normalizeEsUrl(def.url()), def.username(), password);
+                    com.liusongboyy.guarddata.engine.datasource.EsUrl.normalize(def.url()), def.username(), password);
         }, timeoutSeconds, 1000);
     }
 
@@ -99,29 +99,7 @@ public class EngineConfig {
         });
     }
 
-    /**
-     * ES 的 URL 规范化。
-     *
-     * <p>数据源表单里的 url 可能被填成 JDBC 形式的
-     * {@code jdbc:es://host:9200} 或裸的 {@code host:9200}，
-     * 而 {@link EsSqlExecutor} 需要的是 {@code http://host:9200}。
-     */
-    static String normalizeEsUrl(String raw) {
-        if (raw == null || raw.isBlank()) {
-            throw new IllegalArgumentException("ES 数据源的地址不能为空");
-        }
-        String url = raw.trim();
-        if (url.startsWith("jdbc:es://http://") || url.startsWith("jdbc:es://https://")) {
-            return url.substring("jdbc:es://".length());
-        }
-        if (url.startsWith("jdbc:es://")) {
-            return "http://" + url.substring("jdbc:es://".length());
-        }
-        if (url.startsWith("http://") || url.startsWith("https://")) {
-            return url;
-        }
-        return "http://" + url;
-    }
+
 
     @Bean
     public MetaReader engineMetaReader(DatasourceRegistry registry) {

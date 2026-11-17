@@ -170,6 +170,14 @@ public class DatasourceService {
      * 因为管理员此刻正在配连接，报错就是他需要的信息。
      */
     public TestResult test(SaveRequest req) {
+        // **ES 不能用 JDBC 测试。**
+        //
+        // 它走的是 x-pack SQL 的 HTTP 接口，没有 JDBC 驱动。
+        // 走 JDBC 分支会报"没有合适的驱动"——而那看起来像"驱动类名填错"，
+        // 真实原因是"这个类型根本不走 JDBC"。
+        if (isElasticsearch(req.dbType())) {
+            return testElasticsearch(req);
+        }
         if (req.url() == null || req.url().isBlank()) {
             throw new BusinessException(40000, "JDBC URL 不能为空");
         }
@@ -202,6 +210,70 @@ public class DatasourceService {
 
     /** 测试结果。{@code message} 会直接给管理员看。 */
     public record TestResult(boolean ok, String message, long durationMs) {
+    }
+
+    /**
+     * 测试 ES 连接：打一次 {@code POST /_xpack/sql} 的空查询探活。
+     *
+     * <p>为什么不用 {@code GET /} 探活：那个只能证明"HTTP 通了"，
+     * 证明不了"SQL 插件装了"——而 SQL 插件才是我们用它的理由。
+     * 没装插件的集群 {@code GET /} 返回 200，但每条检查都会失败。
+     */
+    private TestResult testElasticsearch(SaveRequest req) {
+        long t0 = System.currentTimeMillis();
+        String base = com.liusongboyy.guarddata.engine.datasource.EsUrl.normalize(req.url());
+        try {
+            var client = java.net.http.HttpClient.newBuilder()
+                    .connectTimeout(java.time.Duration.ofSeconds(5)).build();
+            var body = "{\"query\":\"SHOW TABLES\",\"timeout\":\"8s\"}";
+            var b = java.net.http.HttpRequest.newBuilder()
+                    .uri(java.net.URI.create(base + "/_xpack/sql?format=json"))
+                    .timeout(java.time.Duration.ofSeconds(10))
+                    .header("Content-Type", "application/json")
+                    .POST(java.net.http.HttpRequest.BodyPublishers.ofString(body));
+            if (req.username() != null && !req.username().isBlank()) {
+                String basic = java.util.Base64.getEncoder().encodeToString(
+                        (req.username() + ":" + (req.password() == null ? "" : req.password()))
+                                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                b.header("Authorization", "Basic " + basic);
+            }
+            var resp = client.send(b.build(),
+                    java.net.http.HttpResponse.BodyHandlers.ofString());
+            long ms = System.currentTimeMillis() - t0;
+
+            if (resp.statusCode() == 200) {
+                return new TestResult(true,
+                        "连接成功：x-pack SQL 可用（集群 %s）".formatted(base), ms);
+            }
+            if (resp.statusCode() == 401 || resp.statusCode() == 403) {
+                return new TestResult(false,
+                        "认证失败（HTTP %d）。请检查用户名与密码".formatted(resp.statusCode()), ms);
+            }
+            if (resp.statusCode() == 404) {
+                return new TestResult(false,
+                        "HTTP 404：这个集群没有启用 x-pack SQL 插件。"
+                                + "本产品依赖该插件执行 SQA 查询", ms);
+            }
+            return new TestResult(false,
+                    "HTTP %d：%s".formatted(resp.statusCode(),
+                            resp.body().length() > 300
+                                    ? resp.body().substring(0, 300) : resp.body()), ms);
+        } catch (java.net.ConnectException e) {
+            return new TestResult(false, "连不上 %s：%s".formatted(base, e.getMessage()),
+                    System.currentTimeMillis() - t0);
+        } catch (Exception e) {
+            return new TestResult(false, "连接失败：" + e.getMessage(),
+                    System.currentTimeMillis() - t0);
+        }
+    }
+
+    /** ES 的类型标识。 */
+    private static boolean isElasticsearch(String dbType) {
+        if (dbType == null) {
+            return false;
+        }
+        String t = dbType.trim().toUpperCase(java.util.Locale.ROOT);
+        return t.equals("ELASTICSEARCH") || t.equals("ES");
     }
 
     private static void validate(SaveRequest req, boolean isCreate) {

@@ -85,7 +85,8 @@ public class OnboardService {
 
     public OnboardService(MetaReader metaReader,
                           com.liusongboyy.guarddata.engine.datasource.EsMetaReader esMetaReader,
-                          QueryExecutor executor,
+                          @org.springframework.beans.factory.annotation.Qualifier("engineQueryExecutor")
+            QueryExecutor executor,
                           DatasourceMapper datasourceMapper, OnboardMapper onboardMapper) {
         this.metaReader = metaReader;
         this.esMetaReader = esMetaReader;
