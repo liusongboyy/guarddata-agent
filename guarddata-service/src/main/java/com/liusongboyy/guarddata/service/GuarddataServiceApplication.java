@@ -17,7 +17,11 @@ import org.springframework.scheduling.annotation.EnableScheduling;
  * {@code @Scheduled} 方法**会被静默忽略**——不报错、不启动，
  * 表现是"告警再也不来了"，而日志里什么都没。这是最容易查错的一类失败。
  */
-@SpringBootApplication
+// 扫描根包而不是只扫 service 包：guarddata-common-core 里的
+// GlobalExceptionHandler（@RestControllerAdvice）在 com.liusongboyy.guarddata.common 下，
+// 默认扫描范围扫不到它——症状是**所有业务异常都变成 500**，
+// 而错误信息里只有 "Internal Server Error"，真实原因在服务端日志里
+@SpringBootApplication(scanBasePackages = "com.liusongboyy.guarddata")
 @EnableScheduling
 @EnableConfigurationProperties({
         com.liusongboyy.guarddata.service.channel.FeishuProperties.class,

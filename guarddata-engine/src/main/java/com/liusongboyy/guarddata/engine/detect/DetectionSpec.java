@@ -1,5 +1,7 @@
 package com.liusongboyy.guarddata.engine.detect;
 
+import com.liusongboyy.guarddata.engine.compare.PeriodCompare;
+
 /**
  * 判定配置。对应 {@code gd_check.detect_json} 的判定部分。
  *
@@ -24,6 +26,8 @@ package com.liusongboyy.guarddata.engine.detect;
  * @param sampledRatioToleranceFactor 采样模式比率容差倍数（留给 M3 归因用）
  * @param naiveChangeThreshold       NAIVE 模式下"大幅变化"的阈值（0.5 = 50%）
  * @param fixedUpper                 固定上限；null 表示不配
+ * @param periodCompare              环比/同比；null 表示不做期间比较
+ * @param periodChangeThreshold      期间比较的触发阈值（0.3 = 变化超过 30%）
  */
 public record DetectionSpec(
         Direction direction,
@@ -35,7 +39,9 @@ public record DetectionSpec(
         double sampledMinDeviation,
         double sampledRatioToleranceFactor,
         double naiveChangeThreshold,
-        Double fixedUpper
+        Double fixedUpper,
+        PeriodCompare periodCompare,
+        double periodChangeThreshold
 ) {
 
     public DetectionSpec {
@@ -71,6 +77,10 @@ public record DetectionSpec(
         if (naiveChangeThreshold <= 0) {
             throw new IllegalArgumentException("NAIVE 变化阈值必须为正：" + naiveChangeThreshold);
         }
+        if (periodChangeThreshold <= 0) {
+            throw new IllegalArgumentException(
+                    "期间比较阈值必须为正：" + periodChangeThreshold);
+        }
     }
 
     /**
@@ -81,25 +91,25 @@ public record DetectionSpec(
      */
     public static DetectionSpec defaults() {
         return new DetectionSpec(Direction.TWO_SIDED, 3.0, 4.0, 2.5,
-                MetricKind.COUNT, 0.005, 0.05, 1.5, 0.5, null);
+                MetricKind.COUNT, 0.005, 0.05, 1.5, 0.5, null, null, 0.3);
     }
 
     /** 空值率用：只看上侧、比率类、真值低于 0.5% 时采样下不判定。 */
     public static DetectionSpec ratioUpper() {
         return new DetectionSpec(Direction.UPPER, 3.0, 4.0, 2.5,
-                MetricKind.RATIO, 0.005, 0.05, 1.5, 0.5, null);
+                MetricKind.RATIO, 0.005, 0.05, 1.5, 0.5, null, null, 0.3);
     }
 
     /** 行数用：只看下侧、计数类、采样下还要求偏离 > 5%。 */
     public static DetectionSpec countLower() {
         return new DetectionSpec(Direction.LOWER, 3.0, 4.0, 2.5,
-                MetricKind.COUNT, 0.005, 0.05, 1.5, 0.5, null);
+                MetricKind.COUNT, 0.005, 0.05, 1.5, 0.5, null, null, 0.3);
     }
 
     /** 聚合指标（SUM/AVG）用：采样对聚合更稳，容差放得少一些。 */
     public static DetectionSpec aggregate() {
         return new DetectionSpec(Direction.TWO_SIDED, 3.0, 3.5, 2.5,
-                MetricKind.AGGREGATE, 0.005, 0.05, 1.5, 0.5, null);
+                MetricKind.AGGREGATE, 0.005, 0.05, 1.5, 0.5, null, null, 0.3);
     }
 
     /** 生效的 FAIL z 阈值。 */
@@ -115,18 +125,25 @@ public record DetectionSpec(
     public DetectionSpec withFixedUpper(Double v) {
         return new DetectionSpec(direction, zThresholdFull, zThresholdSampled, zThresholdWarn,
                 kind, lowRatioFloor, sampledMinDeviation, sampledRatioToleranceFactor,
-                naiveChangeThreshold, v);
+                naiveChangeThreshold, v, periodCompare, periodChangeThreshold);
+    }
+
+    /** 配环比/同比。{@code threshold} 为触发阈值（0.3 = 变化超过 30%）。 */
+    public DetectionSpec withPeriodCompare(PeriodCompare compare, double threshold) {
+        return new DetectionSpec(direction, zThresholdFull, zThresholdSampled, zThresholdWarn,
+                kind, lowRatioFloor, sampledMinDeviation, sampledRatioToleranceFactor,
+                naiveChangeThreshold, fixedUpper, compare, threshold);
     }
 
     public DetectionSpec withDirection(Direction d) {
         return new DetectionSpec(d, zThresholdFull, zThresholdSampled, zThresholdWarn,
                 kind, lowRatioFloor, sampledMinDeviation, sampledRatioToleranceFactor,
-                naiveChangeThreshold, fixedUpper);
+                naiveChangeThreshold, fixedUpper, periodCompare, periodChangeThreshold);
     }
 
     public DetectionSpec withKind(MetricKind k) {
         return new DetectionSpec(direction, zThresholdFull, zThresholdSampled, zThresholdWarn,
                 k, lowRatioFloor, sampledMinDeviation, sampledRatioToleranceFactor,
-                naiveChangeThreshold, fixedUpper);
+                naiveChangeThreshold, fixedUpper, periodCompare, periodChangeThreshold);
     }
 }

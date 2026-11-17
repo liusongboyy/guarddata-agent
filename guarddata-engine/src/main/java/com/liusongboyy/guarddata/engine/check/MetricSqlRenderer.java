@@ -127,6 +127,36 @@ public final class MetricSqlRenderer {
     }
 
     /**
+     * 人写的 SQL 表达式（ADR-0005）。**已过 MetricExpressionValidator 的四道闸门。**
+     *
+     * <h2>时间条件仍然由系统注入</h2>
+     *
+     * <p>表达式与 filter 都只是片段，拼进系统生成的
+     * {@code SELECT <expr> AS v FROM <table> WHERE <时间条件> AND (<filter>)}。
+     * 所以人**无法**覆盖时间窗口——这正是 ADR-0005 第三条闸门要保证的事。
+     *
+     * @param expression 聚合表达式，如 {@code SUM(amount) / COUNT(DISTINCT user_id)}
+     * @param filter     附加过滤条件，如 {@code status = 'PAID'}；可为 null
+     */
+    public RenderedSql expression(String table, String timeColumn, String expression,
+                                  String filter, LocalDate targetDay, String samplePredicate) {
+        if (expression == null || expression.isBlank()) {
+            throw new IllegalArgumentException("指标表达式不能为空");
+        }
+        StringBuilder sql = new StringBuilder("SELECT (")
+                .append(expression).append(") AS v FROM ")
+                .append(dialect.quoteIdentifier(table));
+        List<Object> params = new ArrayList<>(2);
+        appendWhere(sql, params, timeColumn, targetDay, samplePredicate);
+        if (filter != null && !filter.isBlank()) {
+            // 人的 filter 用括号包住再用 AND 连接：不加括号时
+            // `a = 1 OR b = 2` 会把时间条件也放大到 OR 的另一支
+            sql.append(" AND (").append(filter).append(")");
+        }
+        return new RenderedSql(sql.toString(), params);
+    }
+
+    /**
      * 按维度分组的两期分布。归因 L2 用。
      *
      * <p>返回的值是**行数占比**，不是绝对量——Adtributor 比的是结构变化，

@@ -60,6 +60,17 @@ public final class VerdictEvaluator {
      */
     public static Verdict evaluate(Double current, Baseline baseline, DetectionSpec spec,
                                    boolean sampled, String failure, BaselineMode mode) {
+        return evaluate(current, baseline, spec, sampled, failure, mode, null);
+    }
+
+    /**
+     * 判定（带期间参照值）。
+     *
+     * @param referenceValue 环比/同比的参照期的值；没有参照数据时 {@code null}
+     */
+    public static Verdict evaluate(Double current, Baseline baseline, DetectionSpec spec,
+                                   boolean sampled, String failure, BaselineMode mode,
+                                   Double referenceValue) {
         if (spec == null) {
             throw new IllegalArgumentException("判定配置不能为空");
         }
@@ -79,16 +90,30 @@ public final class VerdictEvaluator {
             return executionFailed("指标值不是有限数：" + current, spec);
         }
 
-        // 1. 基线可判性
-        if (mode == BaselineMode.NONE) {
-            return new Verdict(VerdictStatus.OBSERVING, Double.NaN, "z", Double.NaN,
-                    "基线积累中，只记录不判定", baseline.confidence());
-        }
-        if (mode == BaselineMode.NAIVE) {
-            return naive(mode, current, baseline, spec);
+        // 1. 固定阈值（业务硬约束）
+        //
+        // **排在基线可判性之前**：它是业务硬约束（空值率必须为 0），
+        // 不需要任何历史。「没有历史所以不判定」会让一条永远该报警的检查
+        // 在头两周静默——而那正是最该发现问题的时期。
+        Verdict fixed = fixedThreshold(current, baseline, spec, sampled);
+        if (fixed != null) {
+            return fixed;
         }
 
-        // 2. 采样 + 低比率 → 不判定
+        // 2. 环比 / 同比
+        //
+        // **同样排在基线可判性之前**：它只依赖"参照期那一期"的数据，
+        // 不依赖 ≥8 个历史点。新接入的表当天就能做环比——
+        // 这是它相对 MAD 基线的核心价值。
+        //
+        // （这是实现时踩到的坑：最初它排在 OBSERVING 之后，
+        // 结果新表头两周所有环比检查都报"基线积累中"，等于配了没用。）
+        Verdict period = periodCompare(current, referenceValue, baseline, spec, sampled);
+        if (period != null) {
+            return period;
+        }
+
+        // 3. 采样 + 低比率 → 不判定
         if (sampled && spec.kind() == MetricKind.RATIO
                 && Math.abs(current) < spec.lowRatioFloor()) {
             return new Verdict(VerdictStatus.SKIP_RECORD_ONLY, Double.NaN, "z", Double.NaN,
@@ -97,13 +122,16 @@ public final class VerdictEvaluator {
                     cappedConfidence(baseline.confidence(), sampled));
         }
 
-        // 3. 固定阈值（业务硬约束）
-        Verdict fixed = fixedThreshold(current, baseline, spec, sampled);
-        if (fixed != null) {
-            return fixed;
+        // 4. 基线可判性
+        if (mode == BaselineMode.NONE) {
+            return new Verdict(VerdictStatus.OBSERVING, Double.NaN, "z", Double.NaN,
+                    "基线积累中，只记录不判定（期间比较结果见上）", baseline.confidence());
+        }
+        if (mode == BaselineMode.NAIVE) {
+            return naive(mode, current, baseline, spec);
         }
 
-        // 4. 动态基线 z
+        // 5. 动态基线 z
         Verdict z = dynamicZ(current, baseline, spec, sampled);
         if (z != null) {
             return z;
@@ -168,6 +196,57 @@ public final class VerdictEvaluator {
                     confidence);
         }
         return null;
+    }
+
+    /**
+     * 环比 / 同比判定。
+     *
+     * <p>与 z 判定**并存**：它们回答不同的问题——
+     * z 是"相对平时的波动"，期间比较是"相对上一期/上周"。
+     * 强趋势序列上 z 会常年报警（每天都在涨），而期间比较会；
+     * 周内节奏强的序列上期间比较会误报（周一本来就多），而 z 分桶后会正常。
+     *
+     * @param reference 参照期的值
+     * @return 判定；未配置比较方式、没有参照数据、或未超阈值时 {@code null}
+     */
+    private static Verdict periodCompare(double current, Double reference, Baseline baseline,
+                                         DetectionSpec spec, boolean sampled) {
+        if (spec.periodCompare() == null) {
+            return null;
+        }
+        if (reference == null || !Double.isFinite(reference)) {
+            // 没有参照期的数据：**不判定**而不是判 PASS。
+            // 判 PASS 会让"参照期数据缺失"看起来像"比较过了没问题"
+            return null;
+        }
+        double change = com.liusongboyy.guarddata.engine.compare.PeriodCompare
+                .relativeChange(current, reference);
+        if (Double.isNaN(change)) {
+            // 参照值为 0：变化率无定义。同样不判定
+            return null;
+        }
+        // 方向约束：只关心下跌时，上涨不触发
+        if (!spec.direction().caresAbout(current - reference)) {
+            return null;
+        }
+        if (Math.abs(change) < spec.periodChangeThreshold()) {
+            return null;
+        }
+
+        String label = spec.periodCompare() == com.liusongboyy.guarddata.engine.compare
+                .PeriodCompare.MOM ? "环比" : "同比";
+        double thresholdPct = spec.periodChangeThreshold() * 100;
+        Confidence confidence = cappedConfidence(baseline.confidence(), sampled);
+
+        // 超过阈值的一半以上算 FAIL，介于阈值与一半之间算 WARN。
+        // 这样"刚刚超过阈值"不会立刻变成红色告警
+        boolean severe = Math.abs(change) >= spec.periodChangeThreshold() * 1.5;
+        return new Verdict(
+                severe ? VerdictStatus.FAIL : VerdictStatus.WARN,
+                change, "ratio", change,
+                "%s %+.1f%%（阈值 %.0f%%，参照值 %.6g）"
+                        .formatted(label, change * 100, thresholdPct, reference),
+                confidence);
     }
 
     /**

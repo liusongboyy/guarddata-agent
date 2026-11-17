@@ -392,10 +392,28 @@ class CheckRunServiceIT {
     }
 
     @Test
-    @DisplayName("M1 未实现的指标类型显式拒绝，不返回假数字")
+    @DisplayName("自定义 SQL 表达式能真的渲染并执行")
+    void expressionMetricRuns() throws Exception {
+        // EXPRESSION 在 M3 之后实现了：不再拒绝，而是真的渲染并执行。
+        // 业务表 orders 的 amount 在 11-14 有 4 条非空（10/20/30/40 中的一部分）
+        long checkId = insertCheck(
+                "{\"type\":\"EXPRESSION\",\"expr\":\"SUM(amount)\"}", "{}");
+
+        CheckRunService.RunResult r = service.runOnce(checkId, LocalDate.of(2026, 11, 14));
+
+        // 时间条件由系统注入——SQL 里必须出现 dt 范围
+        assertTrue(r.sql().contains("SUM(amount)"), r.sql());
+        assertTrue(r.sql().contains("`dt` >="), "时间条件必须系统注入：" + r.sql());
+        assertTrue(r.sql().contains("`dt` <"), r.sql());
+        // 首次执行没有历史 → OBSERVING，但值要算出来
+        assertEquals("OBSERVING", r.status(), r.triggeredBy());
+        assertNotNull(r.value(), "表达式应算出值");
+    }
+
+    @Test
+    @DisplayName("仍未实现的指标类型显式拒绝，不返回假数字")
     void unimplementedMetricRejected() throws Exception {
-        long checkId = insertCheck("{\"type\":\"EXPRESSION\",\"expr\":\"SUM(amount)\"}",
-                "{}");
+        long checkId = insertCheck("{\"type\":\"ENUM_SET\"}", "{}");
         BusinessException e = assertThrows(BusinessException.class,
                 () -> service.runOnce(checkId, LocalDate.of(2026, 11, 14)));
         assertTrue(e.getMessage().contains("尚未实现"), e.getMessage());

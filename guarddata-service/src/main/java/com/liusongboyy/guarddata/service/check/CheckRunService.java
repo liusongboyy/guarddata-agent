@@ -180,13 +180,33 @@ public class CheckRunService {
             log.warn("检查执行失败 checkId={} name={}：{}", checkId, check.name(), e.getMessage());
         }
 
+        // ---- 环比/同比的参照期 ----
+        //
+        // 参照期是**业务时间**上的前一个周期，不是"上一次执行"。
+        // 用上一次执行会让补跑历史分区时参照到错误的日期——
+        // 而那个错法看起来像"数据突然变了"
+        Double referenceValue = null;
+        if (spec.detectionSpec().periodCompare() != null) {
+            int offset = spec.detectionSpec().periodCompare().referenceOffsetDays();
+            LocalDate refDay = day.minusDays(offset);
+            try {
+                RenderedSql refSql = renderForDay(spec, renderer, table, refDay);
+                referenceValue = executor.execute(
+                        String.valueOf(table.datasourceId()), refSql).result().scalar();
+            } catch (RuntimeException e) {
+                // 参照期查不到数据是**常见**的（新表、历史未回填）。
+                // 不判定而不是判 PASS——见 VerdictEvaluator.periodCompare
+                log.debug("参照期 {} 取值失败（跳过期间比较）：{}", refDay, e.getMessage());
+            }
+        }
+
         // ---- 算基线 + 判定（engine 纯函数）----
         List<MetricPoint> history = loadHistory(checkId, ts, spec);
         MetricEvaluator.Result evaluated;
         try {
             evaluated = MetricEvaluator.evaluate(new MetricEvaluator.Request(
                     currentValue, history, spec.baselineSpec(), spec.detectionSpec(),
-                    false, failure, ts));
+                    false, failure, ts, referenceValue));
         } catch (RuntimeException e) {
             // 评估本身出错是程序缺陷，不是数据问题——不能吞成 ERROR 判定
             throw new IllegalStateException(
@@ -327,6 +347,18 @@ public class CheckRunService {
         return out;
     }
 
+    /**
+     * 渲染指定业务日期的 SQL。
+     *
+     * <p>与 {@link #render} 同一份逻辑，只是日期不同——环比/同比要按参照日
+     * 再渲染一次。抽出来而不是复制一份：两处的参数顺序一旦不一致，
+     * 表现是"参照期查了错的日子"，而那个错法不会报错。
+     */
+    private RenderedSql renderForDay(CheckSpecParser.Parsed spec, MetricSqlRenderer renderer,
+                                     TableRow table, LocalDate day) {
+        return render(spec, renderer, table, day);
+    }
+
     private RenderedSql render(CheckSpecParser.Parsed spec, MetricSqlRenderer renderer,
                                TableRow table, LocalDate day) {
         String timeColumn = spec.timeColumn();
@@ -338,13 +370,19 @@ public class CheckRunService {
                     requireColumn(spec), day, null);
             case FRESHNESS -> renderer.freshnessSeconds(table.tableName(), table.schemaName(),
                     timeColumn, day);
-            // 以下三类在 M1 尚未实现，**显式拒绝而不是返回一个假数字**：
-            //   EXPRESSION   —— 属 M3（ADR-0005），要先有 MetricExpressionValidator 的四道闸门
+            // 人写的 SQL 表达式（ADR-0005）。四道闸门在保存前由
+            // MetricExpressionValidator 校验，这里只负责渲染。
+            //
+            // **保存前必须校验过**：渲染器不做校验，因为它是纯字符串拼接，
+            // 而校验需要表名/时间列/列清单这些上下文。
+            case EXPRESSION -> renderer.expression(table.tableName(), timeColumn,
+                    spec.expression(), spec.filter(), day, null);
+            // 以下两类仍未实现，**显式拒绝而不是返回一个假数字**：
             //   SCHEMA_CHANGE—— 比对元数据而不是跑聚合 SQL
             //   ENUM_SET     —— 结果是集合不是单值，判定方式与 z 完全不同
             // 返回 0 或 null 会让"这条检查从不报"看起来像"数据一直健康"
-            case EXPRESSION, SCHEMA_CHANGE, ENUM_SET -> throw new IllegalArgumentException(
-                    "指标类型 %s 在 M1 尚未实现（检查「%s」）"
+            case SCHEMA_CHANGE, ENUM_SET -> throw new IllegalArgumentException(
+                    "指标类型 %s 尚未实现（检查「%s」）"
                             .formatted(spec.metricType(), spec.check().name()));
         };
     }

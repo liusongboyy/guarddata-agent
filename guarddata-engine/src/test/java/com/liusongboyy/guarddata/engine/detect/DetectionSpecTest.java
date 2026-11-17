@@ -30,24 +30,24 @@ class DetectionSpecTest {
         // 写反说明配置错了，而症状是"采样比全量还敏感"——方向反了但看起来一切正常
         assertThrows(IllegalArgumentException.class,
                 () -> new DetectionSpec(Direction.TWO_SIDED, 4.0, 3.0, 2.5,
-                        MetricKind.COUNT, 0.005, 0.05, 1.5, 0.5, null));
+                        MetricKind.COUNT, 0.005, 0.05, 1.5, 0.5, null, null, 0.3));
     }
 
     @Test
     void WARN阈值必须低于FAIL阈值() {
         assertThrows(IllegalArgumentException.class,
                 () -> new DetectionSpec(Direction.TWO_SIDED, 3.0, 4.0, 3.0,
-                        MetricKind.COUNT, 0.005, 0.05, 1.5, 0.5, null));
+                        MetricKind.COUNT, 0.005, 0.05, 1.5, 0.5, null, null, 0.3));
         assertThrows(IllegalArgumentException.class,
                 () -> new DetectionSpec(Direction.TWO_SIDED, 3.0, 4.0, 5.0,
-                        MetricKind.COUNT, 0.005, 0.05, 1.5, 0.5, null));
+                        MetricKind.COUNT, 0.005, 0.05, 1.5, 0.5, null, null, 0.3));
     }
 
     @Test
     void 采样阈值与全量阈值相等是允许的() {
         // 某些指标采样对结果无影响（如服务端预聚合），此时不放开也合理
         DetectionSpec s = new DetectionSpec(Direction.TWO_SIDED, 3.0, 3.0, 2.5,
-                MetricKind.AGGREGATE, 0.005, 0.05, 1.5, 0.5, null);
+                MetricKind.AGGREGATE, 0.005, 0.05, 1.5, 0.5, null, null, 0.3);
         assertEquals(3.0, s.failZ(true), 1e-12);
     }
 

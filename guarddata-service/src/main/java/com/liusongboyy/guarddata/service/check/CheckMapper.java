@@ -53,4 +53,19 @@ public interface CheckMapper {
             """)
     @Options(useGeneratedKeys = true, keyProperty = "id")
     int insert(Map<String, Object> params);
+
+    @org.apache.ibatis.annotations.Update("""
+            UPDATE gd_check
+            SET name = #{name}, column_name = #{columnName}, metric_json = #{metricJson},
+                detect_json = #{detectJson}, caliber = #{caliber}, severity = #{severity},
+                schedule_json = #{scheduleJson}, enabled = #{enabled}, updated_by = #{updatedBy}
+            WHERE id = #{id}
+            """)
+    int update(Map<String, Object> params);
+
+    @org.apache.ibatis.annotations.Delete("DELETE FROM gd_check WHERE id = #{id}")
+    int delete(@Param("id") long id);
+
+    @Select("SELECT COUNT(*) FROM gd_check_run WHERE check_id = #{id}")
+    int countRuns(@Param("id") long id);
 }

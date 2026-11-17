@@ -36,10 +36,21 @@ public final class MetricEvaluator {
      * @param sampled 当期是否采样
      * @param failure 执行失败原因；非 null 即视为执行失败
      * @param targetTime 要判定的业务时间
+     * @param referenceValue 环比/同比的参照期的值；没有参照数据时为 null
      */
     public record Request(Double current, List<MetricPoint> history,
                           BaselineSpec baselineSpec, DetectionSpec detectionSpec,
-                          boolean sampled, String failure, LocalDateTime targetTime) {
+                          boolean sampled, String failure, LocalDateTime targetTime,
+                          Double referenceValue) {
+
+        /** 不带参照值的构造（兼容原调用点）。 */
+        public Request(Double current, List<MetricPoint> history,
+                       BaselineSpec baselineSpec, DetectionSpec detectionSpec,
+                       boolean sampled, String failure, LocalDateTime targetTime) {
+            this(current, history, baselineSpec, detectionSpec, sampled, failure,
+                    targetTime, null);
+        }
+            
 
         public Request {
             if (history == null) {
@@ -84,7 +95,8 @@ public final class MetricEvaluator {
                 req.targetTime());
 
         Verdict verdict = VerdictEvaluator.evaluate(req.current(), baseline,
-                req.detectionSpec(), req.sampled(), req.failure(), baseline.mode());
+                req.detectionSpec(), req.sampled(), req.failure(), baseline.mode(),
+                req.referenceValue());
 
         return new Result(baseline, verdict);
     }

@@ -6,6 +6,7 @@ import { del, get, post, put } from './http'
 import type {
   Attribution,
   Check,
+  CheckSaveRequest,
   ConnectionTestResult,
   Datasource,
   DatasourceSaveRequest,
@@ -82,6 +83,17 @@ export const listChecks = (tableId: number) =>
 
 export const getCheck = (id: number) =>
   get<Check>(`${BASE}/admin/checks/${id}`)
+
+/** 新建检查。EXPRESSION 类型会在服务端跑四道闸门。 */
+export const createCheck = (req: CheckSaveRequest) =>
+  post<number>(`${BASE}/admin/checks`, req)
+
+export const updateCheck = (id: number, req: CheckSaveRequest) =>
+  put<void>(`${BASE}/admin/checks/${id}`, req)
+
+/** 删除。有执行记录的检查会被拒绝——应改为停用。 */
+export const deleteCheck = (id: number) =>
+  del<void>(`${BASE}/admin/checks/${id}`)
 
 /**
  * 手工触发一条检查。

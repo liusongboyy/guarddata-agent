@@ -270,3 +270,32 @@ export interface OnboardCommit {
   columns: ColumnView[]
   checks: CheckDraft[]
 }
+
+// ── 检查的创建/更新 ──
+
+/** 指标类型。与 engine 的 MetricType 一致。 */
+export type MetricTypeName =
+  | 'ROW_COUNT' | 'NULL_RATE' | 'DISTINCT_COUNT' | 'FRESHNESS'
+  | 'SCHEMA_CHANGE' | 'ENUM_SET' | 'EXPRESSION'
+
+export type PeriodCompareName = 'MOM' | 'YOY'
+
+export type DirectionName = 'TWO_SIDED' | 'UPPER' | 'LOWER'
+
+export interface CheckSaveRequest {
+  tableId: number
+  name: string
+  columnName: string | null
+  metricType: MetricTypeName
+  /** 仅 EXPRESSION：聚合表达式 */
+  expression?: string | null
+  /** 仅 EXPRESSION：附加过滤条件 */
+  filter?: string | null
+  periodCompare?: PeriodCompareName | null
+  periodChangeThreshold?: number | null
+  fixedUpper?: number | null
+  direction?: DirectionName | null
+  caliber: string
+  scheduleJson?: string | null
+  enabled?: boolean | null
+}

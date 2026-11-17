@@ -18,11 +18,12 @@
  * 副标题写明它会查库，避免人以为这是个无副作用的操作。
  */
 import { computed, onMounted, ref, watch } from 'vue'
-import { listChecks, listTables, runCheck } from '../api/guard'
+import { deleteCheck, listChecks, listTables, runCheck } from '../api/guard'
 import { errorMessage } from '../api/http'
 import type { Check, GuardTable, RunResult } from '../api/types'
 import { formatTime, verdictStyle } from '../api/verdict'
 import AsyncBlock from '../components/AsyncBlock.vue'
+import CheckForm from '../components/CheckForm.vue'
 import PageHeader from '../components/PageHeader.vue'
 import Pagination from '../components/Pagination.vue'
 import SearchBar from '../components/SearchBar.vue'
@@ -42,6 +43,8 @@ const checksError = ref<unknown>(null)
 const busyId = ref<number | null>(null)
 const notice = ref('')
 const lastRuns = ref<Record<number, RunResult>>({})
+/** 表单状态：null=不显示；'new'=新建；Check=编辑 */
+const formState = ref<'new' | Check | null>(null)
 
 // ── 搜索与分页 ──
 const query = ref('')
@@ -138,6 +141,33 @@ function lastRun(c: Check): RunResult | undefined {
 }
 
 /** 从 metric_json 取类型。列表要显示"这条检查测什么"。 */
+function openCreate() {
+  if (!selectedTable.value) return
+  formState.value = 'new'
+}
+
+function openEdit(c: Check) {
+  formState.value = c
+}
+
+async function onSaved() {
+  formState.value = null
+  await selectTable(selectedId.value!)
+}
+
+async function removeCheck(c: Check) {
+  if (!window.confirm(`删除检查「${c.name}」？\n\n有执行记录的检查不能删——应改为停用，停用会保留历史指标点。`)) {
+    return
+  }
+  notice.value = ''
+  try {
+    await deleteCheck(c.id)
+    await selectTable(selectedId.value!)
+  } catch (e) {
+    notice.value = errorMessage(e)
+  }
+}
+
 function metricType(c: Check): string {
   try {
     const j = JSON.parse(c.metricJson) as { type?: string }
@@ -159,8 +189,11 @@ function tableTitle(t: GuardTable): string {
     description="每条检查是一个指标加一个判定方式。「立即执行」会真的查询一次业务库并产生指标点与判定——它不是保存，也不是连通性测试。"
   >
     <template #actions>
+      <button class="btn btn-quiet" type="button" @click="openCreate" :disabled="!selectedTable">
+        新增检查
+      </button>
       <RouterLink :to="{ name: 'onboard' }" class="btn btn-primary">
-        新建监控
+        接入新表
       </RouterLink>
     </template>
   </PageHeader>
@@ -229,6 +262,14 @@ function tableTitle(t: GuardTable): string {
           </div>
         </div>
 
+        <CheckForm
+          v-if="formState && selectedTable"
+          :table="selectedTable"
+          :editing="formState === 'new' ? null : formState"
+          @saved="onSaved"
+          @cancel="formState = null"
+        />
+
         <SearchBar
           v-if="checks.length > 0"
           v-model="query"
@@ -257,6 +298,20 @@ function tableTitle(t: GuardTable): string {
                 />
                 <span class="check-card__spacer" />
 
+                <button
+                  class="btn btn-quiet btn-sm"
+                  type="button"
+                  @click="openEdit(c)"
+                >
+                  编辑
+                </button>
+                <button
+                  class="btn btn-danger btn-sm"
+                  type="button"
+                  @click="removeCheck(c)"
+                >
+                  删除
+                </button>
                 <button
                   class="btn btn-primary btn-sm"
                   type="button"
@@ -335,9 +390,12 @@ function tableTitle(t: GuardTable): string {
             <p class="empty__title">这张表还没有检查</p>
             <p class="empty__hint">
               检查由接入向导根据画像自动推导（行数、空值率、唯一值数、延迟）。
-              当前版本需要用 SQL 建 <code>gd_check</code>。
-              没有检查的表，监控不会产出任何事件。
+              也可以用右上角的「新增检查」手工加一条——比如自定义表达式、
+              或给已有指标配环比/同比。
             </p>
+            <button class="btn btn-primary" type="button" @click="openCreate">
+              新增检查
+            </button>
           </div>
 
           <Pagination

@@ -124,10 +124,22 @@ public class CheckSpecParser {
         Double fixedUpper = detect.hasNonNull("fixedUpper")
                 ? detect.get("fixedUpper").asDouble() : null;
 
+        // 环比 / 同比。配置形如 {"periodCompare":"YOY","periodChangeThreshold":0.3}
+        com.liusongboyy.guarddata.engine.compare.PeriodCompare periodCompare = null;
+        if (detect.hasNonNull("periodCompare")) {
+            try {
+                periodCompare = com.liusongboyy.guarddata.engine.compare.PeriodCompare
+                        .parse(detect.get("periodCompare").asText());
+            } catch (IllegalArgumentException e) {
+                throw bad(check, "detect_json 的 periodCompare 不合法：" + e.getMessage());
+            }
+        }
+        double periodThreshold = detect.path("periodChangeThreshold").asDouble(0.3);
+
         try {
             return new DetectionSpec(direction, failZ, sampledFailZ, warnZ, kindOf(type),
                     lowRatioFloor, sampledMinDeviation, base.sampledRatioToleranceFactor(),
-                    naiveChange, fixedUpper);
+                    naiveChange, fixedUpper, periodCompare, periodThreshold);
         } catch (IllegalArgumentException e) {
             // 阈值的自洽性由 DetectionSpec 构造期校验（如采样阈值不得低于全量）
             throw bad(check, "detect_json 阈值不合法：" + e.getMessage());

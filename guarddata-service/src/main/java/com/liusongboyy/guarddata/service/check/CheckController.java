@@ -3,9 +3,13 @@ package com.liusongboyy.guarddata.service.check;
 import com.liusongboyy.guarddata.common.core.result.Result;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.security.access.prepost.PreAuthorize;
+import com.liusongboyy.guarddata.service.identity.CurrentUser;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -28,10 +32,15 @@ public class CheckController {
 
     private final CheckService service;
     private final CheckRunService runner;
+    private final CheckSaveService saver;
+    private final CurrentUser currentUser;
 
-    public CheckController(CheckService service, CheckRunService runner) {
+    public CheckController(CheckService service, CheckRunService runner,
+                           CheckSaveService saver, CurrentUser currentUser) {
         this.service = service;
         this.runner = runner;
+        this.saver = saver;
+        this.currentUser = currentUser;
     }
 
     @GetMapping
@@ -51,6 +60,29 @@ public class CheckController {
      *
      * @param targetDay 业务时间；缺省是昨天（今天的分区通常还没产出）
      */
+    /** 新建检查。EXPRESSION 类型会在这里跑四道闸门。 */
+    @PostMapping
+    @PreAuthorize("@perm.has('guard.admin.checks.write')")
+    public Result<Long> create(@RequestBody CheckSaveService.SaveRequest req) {
+        return Result.success(saver.create(req, currentUser.username()));
+    }
+
+    @PutMapping("/{id}")
+    @PreAuthorize("@perm.has('guard.admin.checks.write')")
+    public Result<Void> update(@PathVariable long id,
+                               @RequestBody CheckSaveService.SaveRequest req) {
+        saver.update(id, req, currentUser.username());
+        return Result.success();
+    }
+
+    /** 删除。有执行记录的检查会被拒绝——应改为停用。 */
+    @DeleteMapping("/{id}")
+    @PreAuthorize("@perm.has('guard.admin.checks.delete')")
+    public Result<Void> delete(@PathVariable long id) {
+        saver.delete(id);
+        return Result.success();
+    }
+
     @PostMapping("/{id}/run")
     @PreAuthorize("@perm.has('guard.admin.checks.tryrun')")
     public Result<CheckRunService.RunResult> run(
