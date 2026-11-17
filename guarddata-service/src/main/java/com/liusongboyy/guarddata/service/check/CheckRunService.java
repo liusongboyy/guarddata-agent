@@ -5,6 +5,7 @@ import com.liusongboyy.guarddata.common.core.exception.BusinessException;
 import com.liusongboyy.guarddata.engine.check.MetricSqlRenderer;
 import com.liusongboyy.guarddata.engine.check.MetricType;
 import com.liusongboyy.guarddata.engine.datasource.RenderedSql;
+import com.liusongboyy.guarddata.engine.datasource.QueryExecutor;
 import com.liusongboyy.guarddata.engine.datasource.SqlExecutor;
 import com.liusongboyy.guarddata.engine.datasource.dialect.SqlDialects;
 import com.liusongboyy.guarddata.engine.detect.Baseline;
@@ -66,13 +67,13 @@ public class CheckRunService {
     private final DatasourceMapper datasourceMapper;
     private final MetricPointMapper pointMapper;
     private final CheckSpecParser parser;
-    private final SqlExecutor executor;
+    private final QueryExecutor executor;
     private final ObjectMapper json;
     private final IncidentService incidentService;
 
     public CheckRunService(CheckMapper checkMapper, TableMapper tableMapper,
                            DatasourceMapper datasourceMapper, MetricPointMapper pointMapper,
-                           CheckSpecParser parser, SqlExecutor executor, ObjectMapper json,
+                           CheckSpecParser parser, QueryExecutor executor, ObjectMapper json,
                            IncidentService incidentService) {
         this.checkMapper = checkMapper;
         this.tableMapper = tableMapper;

@@ -41,7 +41,7 @@ import java.util.Locale;
  * 而判断"这条检查是不是太重"唯一可靠的依据就是历史耗时。
  * 见 docs/adr/0003。
  */
-public class SqlExecutor {
+public class SqlExecutor implements QueryExecutor {
 
     private static final Logger log = LoggerFactory.getLogger(SqlExecutor.class);
 

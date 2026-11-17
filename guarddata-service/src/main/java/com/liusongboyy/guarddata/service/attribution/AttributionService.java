@@ -9,6 +9,7 @@ import com.liusongboyy.guarddata.engine.attribution.Finding;
 import com.liusongboyy.guarddata.engine.check.MetricSqlRenderer;
 import com.liusongboyy.guarddata.engine.datasource.QueryResult;
 import com.liusongboyy.guarddata.engine.datasource.RenderedSql;
+import com.liusongboyy.guarddata.engine.datasource.QueryExecutor;
 import com.liusongboyy.guarddata.engine.datasource.SqlExecutor;
 import com.liusongboyy.guarddata.engine.datasource.dialect.SqlDialects;
 import com.liusongboyy.guarddata.engine.incident.AnomalyKind;
@@ -66,11 +67,11 @@ public class AttributionService implements com.liusongboyy.guarddata.service.inc
     private final TableMapper tableMapper;
     private final CheckMapper checkMapper;
     private final DatasourceMapper datasourceMapper;
-    private final SqlExecutor executor;
+    private final QueryExecutor executor;
 
     public AttributionService(IncidentMapper incidentMapper, AttributionMapper mapper,
                               TableMapper tableMapper, CheckMapper checkMapper,
-                              DatasourceMapper datasourceMapper, SqlExecutor executor) {
+                              DatasourceMapper datasourceMapper, QueryExecutor executor) {
         this.incidentMapper = incidentMapper;
         this.mapper = mapper;
         this.tableMapper = tableMapper;

@@ -5,6 +5,7 @@ import com.liusongboyy.guarddata.engine.check.CheckSuggester;
 import com.liusongboyy.guarddata.engine.check.MetricSqlRenderer;
 import com.liusongboyy.guarddata.engine.check.SuggestedCheck;
 import com.liusongboyy.guarddata.engine.datasource.MetaReader;
+import com.liusongboyy.guarddata.engine.datasource.QueryExecutor;
 import com.liusongboyy.guarddata.engine.datasource.SqlExecutor;
 import com.liusongboyy.guarddata.engine.datasource.dialect.SqlDialect;
 import com.liusongboyy.guarddata.engine.datasource.dialect.SqlDialects;
@@ -77,13 +78,17 @@ public class OnboardService {
     private static final int PREVIEW_WINDOW_DAYS = 7;
 
     private final MetaReader metaReader;
-    private final SqlExecutor executor;
+    private final com.liusongboyy.guarddata.engine.datasource.EsMetaReader esMetaReader;
+    private final QueryExecutor executor;
     private final DatasourceMapper datasourceMapper;
     private final OnboardMapper onboardMapper;
 
-    public OnboardService(MetaReader metaReader, SqlExecutor executor,
+    public OnboardService(MetaReader metaReader,
+                          com.liusongboyy.guarddata.engine.datasource.EsMetaReader esMetaReader,
+                          QueryExecutor executor,
                           DatasourceMapper datasourceMapper, OnboardMapper onboardMapper) {
         this.metaReader = metaReader;
+        this.esMetaReader = esMetaReader;
         this.executor = executor;
         this.datasourceMapper = datasourceMapper;
         this.onboardMapper = onboardMapper;
@@ -100,7 +105,9 @@ public class OnboardService {
         if (ds == null) {
             throw new BusinessException(40400, "数据源不存在：id=" + datasourceId);
         }
-        List<MetaReader.TableMeta> all = metaReader.listTables(String.valueOf(datasourceId));
+        List<MetaReader.TableMeta> all = isElasticsearch(ds.dbType())
+                ? esMetaReader.listTables(String.valueOf(datasourceId))
+                : metaReader.listTables(String.valueOf(datasourceId));
 
         // **只保留连接默认库里的表。**
         //
@@ -169,8 +176,10 @@ public class OnboardService {
                 ? LocalDate.now().minusDays(1) : targetDay;
 
         SqlDialect dialect = dialectOf(datasourceId);
-        List<MetaReader.ColumnMeta> columns = metaReader.listColumns(
-                String.valueOf(datasourceId), schema, table);
+        // ES 没有 schema 概念，走它自己的 DESCRIBE 路径
+        List<MetaReader.ColumnMeta> columns = isElasticsearch(dialectOf(datasourceId).id())
+                ? esMetaReader.listColumns(String.valueOf(datasourceId), table)
+                : metaReader.listColumns(String.valueOf(datasourceId), schema, table);
         // 首次画像（人还没选时间列）时，若存在时间列候选，就用第一个候选画像。
         //
         // 不这么做的话：画像按全表跑（昂贵的全表扫描），而建议检查的口径
@@ -320,6 +329,15 @@ public class OnboardService {
     }
 
     // ── 辅助 ──
+
+    /** ES 的类型标识。 */
+    private static boolean isElasticsearch(String dbType) {
+        if (dbType == null) {
+            return false;
+        }
+        String t = dbType.trim().toUpperCase(java.util.Locale.ROOT);
+        return t.equals("ELASTICSEARCH") || t.equals("ES");
+    }
 
     private void requireDatasource(long id) {
         if (datasourceMapper.selectById(id) == null) {

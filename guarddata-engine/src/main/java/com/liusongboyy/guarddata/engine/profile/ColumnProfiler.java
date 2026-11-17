@@ -2,6 +2,7 @@ package com.liusongboyy.guarddata.engine.profile;
 
 import com.liusongboyy.guarddata.engine.datasource.QueryResult;
 import com.liusongboyy.guarddata.engine.datasource.RenderedSql;
+import com.liusongboyy.guarddata.engine.datasource.QueryExecutor;
 import com.liusongboyy.guarddata.engine.datasource.SqlExecutor;
 import com.liusongboyy.guarddata.engine.datasource.dialect.SqlDialect;
 
@@ -33,7 +34,7 @@ import java.util.List;
  */
 public final class ColumnProfiler {
 
-    private final SqlExecutor executor;
+    private final QueryExecutor executor;
     private final SqlDialect dialect;
 
     /**
@@ -42,7 +43,7 @@ public final class ColumnProfiler {
      *                换成 PostgreSQL 后标识符引用错、列名大小写对不上，
      *                而报错指向"列不存在"，离真实原因很远
      */
-    public ColumnProfiler(SqlExecutor executor, SqlDialect dialect) {
+    public ColumnProfiler(QueryExecutor executor, SqlDialect dialect) {
         if (executor == null) {
             throw new IllegalArgumentException("执行器不能为空");
         }

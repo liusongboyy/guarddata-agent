@@ -32,11 +32,17 @@ public final class SqlDialects {
         DorisDialect doris = new DorisDialect();
         StarRocksDialect starRocks = new StarRocksDialect();
         PostgreSqlDialect postgres = new PostgreSqlDialect();
+        ElasticsearchDialect elasticsearch = new ElasticsearchDialect();
 
         register(mysql, "MYSQL5.7");
         register(doris, "Doris");
         register(starRocks, "StarRocks", "STARROCKS");
         register(postgres, "POSTGRESQL");
+
+        // Elasticsearch 走的是 x-pack SQL 插件的 HTTP 接口，**不是 JDBC**。
+        // 它的执行路径与其它四种完全不同（见 EsSqlExecutor），
+        // 所以 service 层要按 dbType 选执行器，而不是无条件用 JDBC
+        register(elasticsearch, "ELASTICSEARCH", "ES");
 
         // 同方言的别名。它们与本尊的 SQL 方言一致，但驱动或版本不同：
         //   MYSQL5.5 —— 存量数据源的 db_type 里可能有这个值，不加会直接查不到
@@ -83,7 +89,7 @@ public final class SqlDialects {
      * 列出 8 个"其实一样"的选项只会让人犹豫。
      */
     public static List<String> supportedTypes() {
-        return List.of("MYSQL5.7", "Doris", "StarRocks", "POSTGRESQL");
+        return List.of("MYSQL5.7", "Doris", "StarRocks", "POSTGRESQL", "ELASTICSEARCH");
     }
 
     /** 类型不受支持。**不要捕获它去回落到别的方言。** */

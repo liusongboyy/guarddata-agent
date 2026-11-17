@@ -55,6 +55,9 @@ const DB_TYPES = [
   { value: 'Doris', label: 'Doris', driver: 'com.mysql.cj.jdbc.Driver' },
   { value: 'StarRocks', label: 'StarRocks', driver: 'com.mysql.cj.jdbc.Driver' },
   { value: 'POSTGRESQL', label: 'PostgreSQL', driver: 'org.postgresql.Driver' },
+  // ES 不是 JDBC —— 它的"驱动类"是空的，地址填集群 HTTP 地址。
+  // 后端按 dbType 分派到 HTTP 执行器，不走 JDBC 路径
+  { value: 'ELASTICSEARCH', label: 'Elasticsearch（x-pack SQL）', driver: '' },
 ]
 
 async function load() {
@@ -190,11 +193,17 @@ async function remove(d: Datasource) {
         <input
           v-model="form.url"
           class="input mono"
-          placeholder="jdbc:mysql://127.0.0.1:13307/orders?useSSL=false"
+          :placeholder="form.dbType === 'ELASTICSEARCH'
+            ? 'http://es-host:9200'
+            : 'jdbc:mysql://127.0.0.1:13307/orders?useSSL=false'"
         />
+        <span v-if="form.dbType === 'ELASTICSEARCH'" class="field-note">
+          ES 走 x-pack SQL 插件的 HTTP 接口，不是 JDBC。
+          填集群地址即可（如 http://es-host:9200）。
+        </span>
       </label>
 
-      <label class="field">
+      <label v-if="form.dbType !== 'ELASTICSEARCH'" class="field">
         <span class="field__label">驱动类</span>
         <input v-model="form.driverClass" class="input mono" />
       </label>
