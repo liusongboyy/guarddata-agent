@@ -46,15 +46,18 @@ public class AuthController {
     private static final String LOGIN_FAILED = "用户名或密码错误";
 
     private final AuthenticationManager authenticationManager;
+    private final com.liusongboyy.guarddata.iam.token.UserTokenIssuer tokenIssuer;
     private final SecurityContextRepository securityContextRepository;
     private final IamUserDetailsService userDetails;
 
     public AuthController(AuthenticationManager authenticationManager,
                           SecurityContextRepository securityContextRepository,
-                          IamUserDetailsService userDetails) {
+                          IamUserDetailsService userDetails,
+                          com.liusongboyy.guarddata.iam.token.UserTokenIssuer tokenIssuer) {
         this.authenticationManager = authenticationManager;
         this.securityContextRepository = securityContextRepository;
         this.userDetails = userDetails;
+        this.tokenIssuer = tokenIssuer;
     }
 
     public record LoginBody(
@@ -85,8 +88,17 @@ public class AuthController {
         securityContextRepository.saveContext(context, request, response);
 
         IamUserDetails principal = userDetails.loadPrincipal(auth.getName());
+
+        // **登录成功即签发令牌**。
+        //
+        // 之前这里只建会话、不返回令牌，于是 BFF 无法把令牌转发给下游——
+        // 症状是"登录成功但每个 API 都 401"。令牌是浏览器不可见的：
+        // 它被放进 HttpOnly Cookie（由网关写），JS 拿不到。
+        Map<String, Object> payload = new LinkedHashMap<>(toBody(principal));
+        payload.put("accessToken", tokenIssuer.issue(auth));
+
         log.info("登录成功：username={}", auth.getName());
-        return ResponseEntity.ok(Result.success(toBody(principal)));
+        return ResponseEntity.ok(Result.success(payload));
     }
 
     /**

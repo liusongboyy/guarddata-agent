@@ -5,27 +5,54 @@
  * ## 全屏，不套顶栏
  *
  * 未登录的人看到"数据源 / 检查 / 事件"导航会以为自己已经进来了，
- * 点一下又被弹回登录页——那不是"顺便多给了点入口"，是误导。
+ * 点一下又被弹回登录页——那不是"顺便多给点入口"，是误导。
  * 所以 AppShell 在登录路由下不渲染导航（见 AppShell 的 bare 判断）。
  *
- * ## 为什么没有密码输入框
+ * ## 密码只在这一个请求里出现
  *
- * 凭据在身份服务（IAM）里输入。在这个页面放密码框意味着前端要接触
- * 明文密码，而那是完全没有必要的暴露面。这里只做"去登录"这一步。
+ * 表单把账号密码 POST 到网关的 `/bff/login`，网关转给 IAM 校验。
+ * 成功后拿到的是 HttpOnly Cookie 里的不透明令牌——**前端读不到它**。
+ * 密码不落地：不进 localStorage、不进 URL、不进日志。
  */
-import { computed, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, onMounted, reactive, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { login } from '../composables/useSession'
 
 const route = useRoute()
+const router = useRouter()
+
 const redirect = computed(() =>
   typeof route.query.redirect === 'string' ? route.query.redirect : '/incidents')
 
-const submitting = ref(false)
+const form = reactive({ username: '', password: '' })
+const busy = ref(false)
+const error = ref('')
+const showPassword = ref(false)
 
-function go() {
-  submitting.value = true
-  login(redirect.value)
+const canSubmit = computed(() =>
+  form.username.trim() !== '' && form.password !== '' && !busy.value)
+
+onMounted(() => {
+  // 焦点直接落在账号框：登录页只有一件事可做，不该让人先找
+  document.querySelector<HTMLInputElement>('#login-username')?.focus()
+})
+
+async function submit() {
+  if (!canSubmit.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    await login(form.username.trim(), form.password)
+    // 登录成功后回到原页面。用 replace 而不是 push：
+    // 登录页不该留在浏览历史里，否则"后退"会回到一个已经登录的登录页
+    await router.replace(redirect.value)
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '登录失败'
+    form.password = ''
+    document.querySelector<HTMLInputElement>('#login-password')?.focus()
+  } finally {
+    busy.value = false
+  }
 }
 </script>
 
@@ -65,27 +92,64 @@ function go() {
       </ul>
     </section>
 
-    <!-- 右侧：登录卡片 -->
+    <!-- 右侧：登录表单 -->
     <section class="form-side">
-      <div class="card login-card">
+      <form class="card login-card" @submit.prevent="submit">
         <h2 class="login-card__title">登录</h2>
-        <p class="login-card__desc">
-          账号由身份服务管理。本站不接触密码。
-        </p>
+        <p class="login-card__desc">使用你的数据质量平台账号。</p>
+
+        <p v-if="error" class="login-card__error" role="alert">{{ error }}</p>
+
+        <label class="field">
+          <span class="label" for="login-username">账号</span>
+          <input
+            id="login-username"
+            v-model="form.username"
+            class="input"
+            autocomplete="username"
+            autocapitalize="none"
+            spellcheck="false"
+            :disabled="busy"
+            placeholder="用户名"
+          />
+        </label>
+
+        <label class="field">
+          <span class="label" for="login-password">密码</span>
+          <span class="password">
+            <input
+              id="login-password"
+              v-model="form.password"
+              class="input"
+              :type="showPassword ? 'text' : 'password'"
+              autocomplete="current-password"
+              :disabled="busy"
+              placeholder="密码"
+            />
+            <button
+              type="button"
+              class="password__toggle"
+              :aria-label="showPassword ? '隐藏密码' : '显示密码'"
+              :aria-pressed="showPassword"
+              @click="showPassword = !showPassword"
+            >
+              {{ showPassword ? '隐藏' : '显示' }}
+            </button>
+          </span>
+        </label>
 
         <button
           class="btn btn-primary login-card__btn"
-          type="button"
-          :disabled="submitting"
-          @click="go"
+          type="submit"
+          :disabled="!canSubmit"
         >
-          {{ submitting ? '正在跳转…' : '继续登录' }}
+          {{ busy ? '登录中…' : '登录' }}
         </button>
 
         <p class="login-card__foot">
-          第一次使用？请联系管理员在身份服务里创建账号。
+          账号由管理员在身份服务里创建。忘记密码请联系管理员重置。
         </p>
-      </div>
+      </form>
 
       <p class="version mono">guarddata · M4</p>
     </section>
@@ -199,32 +263,82 @@ function go() {
 }
 
 .login-card {
-  width: min(360px, 100%);
+  width: min(364px, 100%);
   padding: var(--space-6);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
 }
 
 .login-card__title {
   font-family: var(--font-display);
   font-size: var(--text-lg);
   font-weight: 700;
-  margin-bottom: var(--space-2);
 }
 
 .login-card__desc {
   font-size: var(--text-sm);
   color: var(--ink-soft);
-  line-height: 1.65;
-  margin-bottom: var(--space-5);
+  margin-top: calc(-1 * var(--space-2));
+  margin-bottom: var(--space-1);
+}
+
+.login-card__error {
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--danger-soft);
+  color: var(--danger-ink);
+  font-size: var(--text-sm);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.label {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+
+/* 密码框与"显示"按钮叠在一起：按钮定位在右侧内边距上 */
+.password {
+  position: relative;
+  display: block;
+}
+
+.password .input {
+  padding-right: 58px;
+}
+
+.password__toggle {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  transform: translateY(-50%);
+  padding: 2px 8px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-faint);
+  font-size: var(--text-xs);
+}
+
+.password__toggle:hover {
+  background: var(--surface-sunk);
+  color: var(--ink-soft);
 }
 
 .login-card__btn {
   width: 100%;
   padding: 0.7em 1em;
   font-size: var(--text-base);
+  margin-top: var(--space-1);
 }
 
 .login-card__foot {
-  margin-top: var(--space-4);
   font-size: var(--text-xs);
   color: var(--ink-faint);
   line-height: 1.6;

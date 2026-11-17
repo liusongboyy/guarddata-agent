@@ -63,9 +63,36 @@ export async function checkSession(): Promise<boolean> {
   }
 }
 
-/** 跳转登录。开发环境走网关的简化登录端点（见网关的 DevLoginController）。 */
-export function login(redirect = window.location.pathname) {
-  window.location.href = `/login?redirect=${encodeURIComponent(redirect)}`
+/**
+ * 登录。
+ *
+ * 发到网关的 `/bff/login`：它转给 IAM 校验，成功后把令牌写进
+ * HttpOnly Cookie。**令牌不返回给前端**——这正是 BFF 的意义。
+ *
+ * @throws Error 账号密码不正确时
+ */
+export async function login(username: string, password: string): Promise<void> {
+  const res = await fetch('/bff/login', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ username, password }),
+  })
+
+  if (res.ok) {
+    // 重新检查会话，让 currentUser 立刻反映登录状态
+    await checkSession()
+    return
+  }
+
+  let message = '登录失败'
+  try {
+    const body = (await res.json()) as { message?: string }
+    if (body.message) message = body.message
+  } catch {
+    // 响应不是 JSON（如网关 502 的 HTML 页）——用默认信息
+  }
+  throw new Error(message)
 }
 
 /**

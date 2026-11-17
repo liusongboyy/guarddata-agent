@@ -42,15 +42,7 @@ public class LogoutController {
     @GetMapping("/bff/logout")
     public Mono<ResponseEntity<Void>> logout(ServerWebExchange exchange,
                                              ServerHttpResponse response) {
-        // 1) 清 dev 令牌 Cookie
-        response.getHeaders().add("Set-Cookie", ResponseCookie
-                .from("GUARD_DEV_TOKEN", "")
-                .httpOnly(true)
-                .path("/")
-                .maxAge(0)
-                .sameSite("Lax")
-                .build()
-                .toString());
+        clearCookies(response);
 
         // 2) 让 Spring Security 清掉会话并作废它。
         //    直接用 session.invalidate() 而不是走 Security 的 logout handler：
@@ -65,5 +57,32 @@ public class LogoutController {
                 .thenReturn(ResponseEntity.status(HttpStatus.FOUND)
                         .location(URI.create(LOGIN_PAGE))
                         .<Void>build());
+    }
+
+    /** POST 版本：前端用 fetch 调用时用。 */
+    @org.springframework.web.bind.annotation.PostMapping("/bff/logout")
+    public Mono<ResponseEntity<Void>> logoutPost(ServerWebExchange exchange,
+                                                 ServerHttpResponse response) {
+        return logout(exchange, response);
+    }
+
+    /**
+     * 清掉所有会话相关的 Cookie。
+     *
+     * <p>**必须全清**：漏一个的症状是"退出后刷新又进去了"。
+     * 当前有两个——令牌（HttpOnly）与用户名（非 HttpOnly）。
+     * 将来加 Cookie 时这里要同步。
+     */
+    private static void clearCookies(ServerHttpResponse response) {
+        for (String name : new String[]{"GUARD_DEV_TOKEN", "GUARD_USERNAME"}) {
+            response.getHeaders().add("Set-Cookie", ResponseCookie
+                    .from(name, "")
+                    .httpOnly(name.equals("GUARD_DEV_TOKEN"))
+                    .path("/")
+                    .maxAge(0)
+                    .sameSite("Lax")
+                    .build()
+                    .toString());
+        }
     }
 }

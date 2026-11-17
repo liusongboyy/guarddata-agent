@@ -38,14 +38,26 @@ public class WebController {
         // dev 一键登录：有令牌 Cookie 就算已登录。
         // **不校验令牌内容**——它的有效性由下游 service 判（内省），
         // 这里只回答"这个浏览器有没有带令牌"
-        var devCookie = exchange.getRequest().getCookies()
+        var tokenCookie = exchange.getRequest().getCookies()
                 .getFirst(DevLoginController.TOKEN_COOKIE);
-        if (devCookie != null && devCookie.getValue() != null
-                && !devCookie.getValue().isBlank()) {
+        if (tokenCookie != null && tokenCookie.getValue() != null
+                && !tokenCookie.getValue().isBlank()) {
+            // 用户名来自登录时写入的非 HttpOnly Cookie（见 LoginController 的说明）。
+            // 取不到时退回 "已登录"——宁可显示得含糊，也不要让会话状态查询失败
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("authenticated", true);
-            body.put("subject", "dev");
-            body.put("name", "dev");
+            var nameCookie = exchange.getRequest().getCookies().getFirst("GUARD_USERNAME");
+            String username = "";
+            if (nameCookie != null && nameCookie.getValue() != null) {
+                try {
+                    username = java.net.URLDecoder.decode(nameCookie.getValue(),
+                            java.nio.charset.StandardCharsets.UTF_8);
+                } catch (RuntimeException ignored) {
+                    // Cookie 被改坏时当作没取到
+                }
+            }
+            body.put("subject", username);
+            body.put("name", username.isBlank() ? "已登录" : username);
             return Mono.just(ResponseEntity.ok(body));
         }
 

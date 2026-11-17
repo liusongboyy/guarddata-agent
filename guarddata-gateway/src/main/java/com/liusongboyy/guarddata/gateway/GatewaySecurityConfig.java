@@ -35,7 +35,7 @@ public class GatewaySecurityConfig {
                         // 会话状态查询必须放行：未登录时它返回 401 **JSON**，
                         // 而前端要靠这个 JSON 判断"该显示登录页"。
                         // 若要求认证，用户拿到的是重定向而不是可读的响应
-                        .pathMatchers("/bff/me", "/bff/logout").permitAll()
+                        .pathMatchers("/bff/me", "/bff/login", "/bff/logout").permitAll()
                         // **整个前端都必须放行。**
                         //
                         // 不放行的表现是**登录页自己也进不去**：
