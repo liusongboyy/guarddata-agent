@@ -1,5 +1,6 @@
 package com.liusongboyy.guarddata.engine.check;
 
+import com.liusongboyy.guarddata.engine.check.ColumnRef;
 import com.liusongboyy.guarddata.engine.datasource.RenderedSql;
 import com.liusongboyy.guarddata.engine.datasource.dialect.MySqlDialect;
 import org.junit.jupiter.api.DisplayName;
@@ -50,7 +51,7 @@ class MetricSqlRendererTest {
     @Test
     void 占位符数量与参数数量必须一致() {
         // RenderedSql 构造期就会断言这条，这里只是确认渲染器不会产出不一致的东西
-        RenderedSql sql = renderer().nullRate("orders", "dt", "region", DAY, null);
+        RenderedSql sql = renderer().nullRate("orders", "dt", ColumnRef.of("region"), DAY, null);
         long placeholders = sql.sql().chars().filter(c -> c == '?').count();
         assertEquals(placeholders, sql.params().size());
     }
@@ -59,7 +60,7 @@ class MetricSqlRendererTest {
     void 空值率的分母是总行数不是非空行数() {
         // 写成 COUNT(region)/COUNT(*) 或 AVG(region IS NULL) 都对，
         // 但绝不能是 SUM(col IS NULL)/COUNT(col)（分母错成非空行数）
-        String s = renderer().nullRate("orders", "dt", "region", DAY, null).sql();
+        String s = renderer().nullRate("orders", "dt", ColumnRef.of("region"), DAY, null).sql();
         assertTrue(s.contains("COUNT(*)"), "分母必须是总行数：" + s);
     }
 
@@ -74,7 +75,7 @@ class MetricSqlRendererTest {
 
     @Test
     void 表名与列名走方言引用() {
-        RenderedSql sql = renderer().nullRate("orders", "dt", "region", DAY, null);
+        RenderedSql sql = renderer().nullRate("orders", "dt", ColumnRef.of("region"), DAY, null);
         assertTrue(sql.sql().contains("`orders`"), sql.sql());
         assertTrue(sql.sql().contains("`region`"), sql.sql());
     }
@@ -90,7 +91,7 @@ class MetricSqlRendererTest {
 
     @Test
     void 唯一值数走COUNT_DISTINCT() {
-        RenderedSql sql = renderer().distinctCount("orders", "dt", "order_no", DAY, null);
+        RenderedSql sql = renderer().distinctCount("orders", "dt", ColumnRef.of("order_no"), DAY, null);
         assertTrue(sql.sql().contains("COUNT(DISTINCT"), sql.sql());
         assertTrue(sql.sql().contains("`order_no`"), sql.sql());
         assertEquals(2, sql.params().size());
@@ -110,7 +111,7 @@ class MetricSqlRendererTest {
 
     @Test
     void 枚举值集合取DISTINCT加排序() {
-        RenderedSql sql = renderer().enumSet("orders", "dt", "status", DAY, null);
+        RenderedSql sql = renderer().enumSet("orders", "dt", ColumnRef.of("status"), DAY, null);
         assertTrue(sql.sql().toUpperCase().contains("DISTINCT"), sql.sql());
         assertTrue(sql.sql().toUpperCase().contains("ORDER BY"), "排序让结果可比较：" + sql.sql());
     }

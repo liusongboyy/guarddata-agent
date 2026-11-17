@@ -166,6 +166,57 @@ public interface SqlDialect {
     }
 
     /**
+     * 列的**可过滤/可聚合表达式**。
+     *
+     * <h2>为什么需要这一层</h2>
+     *
+     * <p>关系库里"列"就是列，直接用即可。但 Elasticsearch 不是：
+     * {@code text} 字段在索引时被**分词**了，于是
+     *
+     * <ul>
+     *   <li>{@code WHERE "time" >= '2026-09-01'} 对 text 字段**静默返回 0 行**
+     *       ——分词后的词项无法做范围比较</li>
+     *   <li>{@code GROUP BY "time"} 会把一个时间值拆成若干词项分组</li>
+     * </ul>
+     *
+     * <p>而 ES 为每个 text 字段自动派生一个 {@code .keyword} 子字段，
+     * 它保留原始值、可比较、可聚合。本集群上实测：同一个时间条件，
+     * text 返回 0 行、{@code .keyword} 返回 1 行。
+     *
+     * <p>所以"引用一列"在 ES 上不总是"引用这个列名"。
+     * 把这个差异收在方言里，渲染器不必知道。
+     *
+     * <p>默认实现：原样引用。关系库都是这样。
+     *
+     * @param column 从元数据读到的列名
+     * @param mapping 该列的底层映射类型（如 ES 的 {@code text} / {@code keyword}）；
+     *                关系库传 null
+     */
+    default String filterableColumn(String column, String mapping) {
+        return quoteIdentifier(column);
+    }
+
+    /**
+     * "这一列有多少空值"的 SQL 表达式。
+     *
+     * <h2>为什么这是方言的事</h2>
+     *
+     * <p>关系库用 {@code SUM(CASE WHEN col IS NULL THEN 1 ELSE 0 END)}。
+     * 而 <b>Elasticsearch 6.8 的 SQL 完全不支持 {@code CASE WHEN}</b>
+     * ——连 {@code COUNT(CASE ...)} 也报 {@code mismatched input 'WHEN'}。
+     *
+     * <p>ES 上可行的等价写法是 {@code COUNT(*) - COUNT(col)}：
+     * {@code COUNT(col)} 不计 NULL，差值就是空值数。实测可用。
+     *
+     * <p>默认实现给 {@code colExpression} 是已引用好的列表达式。
+     */
+    default String nullCountExpression(String colExpression) {
+        // 包 COALESCE：空表上 SUM 返回 NULL（没有行可加），
+        // 而 COUNT 返回 0。不兜的话空表画像直接抛"n0 是 NULL"
+        return "COALESCE(SUM(CASE WHEN " + colExpression + " IS NULL THEN 1 ELSE 0 END), 0)";
+    }
+
+    /**
      * 按给定引号字符引用标识符，并转义标识符内部出现的同种引号。
      *
      * <p>转义不能省：标识符里带引号虽然罕见，但一旦出现而没转义，

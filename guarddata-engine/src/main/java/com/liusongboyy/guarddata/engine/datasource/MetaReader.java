@@ -73,9 +73,19 @@ public class MetaReader {
      * @param nullable 是否可空。**空值率检查只对可空列有意义**
      * @param primary  是否主键。**维度候选要排除主键**
      * @param comment  列注释
+     * @param mapping  底层映射类型。**只有 ES 有值**（如 {@code text} / {@code keyword} /
+     *                 {@code long} / {@code date}）；关系库为 null。
+     *                 渲染器要靠它决定"这一列能不能直接比较"——
+     *                 ES 的 text 字段被分词，范围比较会静默返回 0 行
      */
     public record ColumnMeta(String name, String type, boolean nullable,
-                             boolean primary, String comment) {
+                             boolean primary, String comment, String mapping) {
+
+        /** 关系库用：没有 mapping 概念。 */
+        public ColumnMeta(String name, String type, boolean nullable,
+                          boolean primary, String comment) {
+            this(name, type, nullable, primary, comment, null);
+        }
     }
 
     /**

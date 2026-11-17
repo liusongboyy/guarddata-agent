@@ -149,10 +149,13 @@ public final class ColumnProfiler {
                        List<ColumnSpec> columns) {
         StringBuilder sql = new StringBuilder("SELECT COUNT(*)");
         for (int i = 0; i < columns.size(); i++) {
-            String col = dialect.quoteIdentifier(columns.get(i).name());
+            String col = dialect.filterableColumn(
+                    columns.get(i).name(), columns.get(i).dataType());
             sql.append(", COUNT(DISTINCT ").append(col).append(")")
-                    .append(", COALESCE(SUM(CASE WHEN ").append(col)
-                    .append(" IS NULL THEN 1 ELSE 0 END), 0)");
+                    // 空值数的写法是方言的事：
+                    //   关系库 SUM(CASE WHEN ... )，外面包 COALESCE 兜空表
+                    //   ES 6.8 不支持 CASE WHEN，用 COUNT(*) - COUNT(col)
+                    .append(", ").append(dialect.nullCountExpression(col));
         }
         sql.append(" FROM ").append(schema == null || schema.isBlank()
                 ? dialect.quoteIdentifier(table)

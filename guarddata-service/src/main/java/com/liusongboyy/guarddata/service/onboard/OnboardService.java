@@ -235,7 +235,9 @@ public class OnboardService {
         List<TimeColumnCandidate> timeCandidates = new ArrayList<>();
         for (int i = 0; i < columns.size(); i++) {
             MetaReader.ColumnMeta c = columns.get(i);
-            if (looksLikeTime(c)) {
+            // 时间列必须能比较。ES 的 text 字段被分词，范围比较静默返回 0 行，
+            // 所以只把 .keyword（或本身就是 keyword/date）的列作为候选
+            if (looksLikeTime(c) && isComparable(c)) {
                 ColumnProfile p = profiles.size() > i ? profiles.get(i) : null;
                 timeCandidates.add(new TimeColumnCandidate(
                         c.name(), c.type(),
@@ -372,22 +374,59 @@ public class OnboardService {
         return out;
     }
 
-    /** 列名/类型看起来像时间列吗。只做候选提示，最终由人选。 */
+    /**
+     * 列看起来像时间列吗。只做候选提示，最终由人选。
+     *
+     * <h2>为什么名字也要参与判断</h2>
+     *
+     * <p>ES 里的时间字段经常是 {@code text}（甚至 {@code keyword}）类型——
+     * 那是写入方没有用 date mapping 造成的，很常见。只看类型会全部漏掉，
+     * 于是接入向导里一个时间列候选都没有，而人看着 `time` 这个列名
+     * 却选不了（因为没有候选）。
+     *
+     * <p>实测的集群就是这样：字段名 {@code time}、类型 {@code VARCHAR}。
+     */
     private static boolean looksLikeTime(MetaReader.ColumnMeta c) {
         String type = c.type() == null ? "" : c.type().toLowerCase(java.util.Locale.ROOT);
-        if (type.contains("date") || type.contains("time")) {
+        String mapping = c.mapping() == null ? "" : c.mapping().toLowerCase(java.util.Locale.ROOT);
+        if (type.contains("date") || type.contains("time")
+                || mapping.equals("date") || mapping.contains("date")) {
             return true;
         }
         String name = c.name() == null ? "" : c.name().toLowerCase(java.util.Locale.ROOT);
-        return name.equals("dt") || name.equals("date") || name.endsWith("_date")
-                || name.endsWith("_time") || name.equals("created_at")
-                || name.equals("updated_at");
+        // 去掉 .keyword 后缀：time.keyword 与 time 是同一列的两种形态，
+        // 只保留可比较的那个（.keyword）
+        String base = name.endsWith(".keyword")
+                ? name.substring(0, name.length() - ".keyword".length()) : name;
+        return base.equals("dt") || base.equals("date") || base.equals("time")
+                || base.equals("@timestamp") || base.endsWith("_date")
+                || base.endsWith("_time") || base.endsWith("_at")
+                || base.equals("created_at") || base.equals("updated_at")
+                || base.contains("timestamp");
     }
 
     private static ColumnView toColumnView(ColumnProfile p) {
         return new ColumnView(p.column(), 0, p.dataType(), p.nullable(), p.primaryKey(),
                 null, p.distinctCount(), p.nullCount(), p.totalRows(),
                 false, null, false);
+    }
+
+    /**
+     * 这一列能不能直接做范围比较。
+     *
+     * <p>关系库全部可以。ES 的 text 字段被分词了，必须用 .keyword——
+     * 而 {@code looksLikeTime} 已接受 {@code time.keyword} 这种形态，
+     * 所以这里只需要排除"名字是 time 但它是 text 且没有 .keyword 版本"的情况。
+     */
+    private static boolean isComparable(MetaReader.ColumnMeta c) {
+        String name = c.name() == null ? "" : c.name().toLowerCase(java.util.Locale.ROOT);
+        String mapping = c.mapping() == null ? "" : c.mapping().toLowerCase(java.util.Locale.ROOT);
+        if (name.endsWith(".keyword")) {
+            return true;
+        }
+        // text 类型且它自己就是那一位（没有 .keyword 兄弟可选中）：
+        // 仍允许——否则用户完全选不到时间列。但要提示
+        return !"text".equals(mapping);
     }
 
     private static String firstLine(String s) {

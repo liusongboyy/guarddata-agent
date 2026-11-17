@@ -77,6 +77,64 @@ public class ElasticsearchDialect implements SqlDialect {
     }
 
     /**
+     * text 字段必须用它的 {@code .keyword} 兄弟。
+     *
+     * <h2>这是本方言最容易出错的一处</h2>
+     *
+     * <p>ES 的 {@code text} 字段在索引时被分词，于是范围比较与 GROUP BY
+     * 都会**静默给出错的结果**：{@code WHERE "time" >= '2026-09-01'}
+     * 返回 0 行（不是报错），{@code GROUP BY "alias"} 按词分组。
+     *
+     * <p>实测（ES 6.8.6）：同一个时间条件，text 返回 0、{@code .keyword} 返回 1。
+     * "返回 0 行"在数据质量产品里是最危险的失败形态——
+     * 它看起来像"数据没了"，而真实原因是查询写错了。
+     *
+     * <p>所以：mapping 是 {@code text} 时改用 {@code <列名>.keyword}，
+     * 其余情况（keyword / 数值 / date）原样引用。
+     */
+    @Override
+    public String filterableColumn(String column, String mapping) {
+        if (column == null || column.isBlank()) {
+            throw new IllegalArgumentException("列名不能为空");
+        }
+        // 已经是 .keyword 子字段，或者 mapping 说明它本身就可聚合
+        if (column.endsWith(".keyword") || !isTextField(mapping)) {
+            return quoteIdentifier(column);
+        }
+        return quoteIdentifier(column + ".keyword");
+    }
+
+    /** 这个 mapping 是不是会被分词的 text。 */
+    static boolean isTextField(String mapping) {
+        return mapping != null && "text".equalsIgnoreCase(mapping.trim());
+    }
+
+    /**
+     * 空值数：{@code COUNT(*) - COUNT(col)}。
+     *
+     * <h2>为什么不用 CASE WHEN</h2>
+     *
+     * <p>ES 6.8 的 SQL 解析器**完全不支持 {@code CASE WHEN}**，实测三种写法都报
+     * {@code mismatched input 'WHEN' expecting ...}：
+     * {@code SUM(CASE WHEN ... END)}、{@code SUM((CASE ...))}、
+     * {@code COUNT(CASE WHEN ...)}。
+     *
+     * <p>而 {@code COUNT(col)} 不计 NULL，所以"行数减非空数"就是空值数。
+     * 这个写法反而是 SQL 里的经典取法，只是对 {@code TEXT} 类型在部分库上
+     * 行为依赖版本——而在 ES 上没有这个问题（它按 keyword 精确计数）。
+     */
+    @Override
+    public String nullCountExpression(String colExpression) {
+        // **必须包 COALESCE。**
+        //
+        // 空表上 COUNT(col) 返回 0、COUNT(*) 返回 0，但若这一列在 ES 里
+        // 全是 null，COUNT(col) 仍是 0 —— 而某些聚合组合下会是 NULL，
+        // 于是 0 - NULL = NULL。画像会把 NULL 当成"取不到值"而抛异常
+        // （实测：空表画像报"n0 是 NULL"）。
+        return "COALESCE(COUNT(*) - COUNT(" + colExpression + "), 0)";
+    }
+
+    /**
      * ES 不支持 {@code LIMIT} 的前缀形式。
      *
      * <p>它支持的是 SQL 标准的 {@code LIMIT n}（后缀），所以这里沿用默认实现。

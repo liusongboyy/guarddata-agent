@@ -366,10 +366,12 @@ public class CheckRunService {
         String timeColumn = spec.timeColumn();
         return switch (spec.metricType()) {
             case ROW_COUNT -> renderer.rowCount(table.tableName(), timeColumn, day, null);
-            case NULL_RATE -> renderer.nullRate(table.tableName(), timeColumn,
-                    requireColumn(spec), day, null);
-            case DISTINCT_COUNT -> renderer.distinctCount(table.tableName(), timeColumn,
-                    requireColumn(spec), day, null);
+            // ES 的 text 字段要被替换成 .keyword（见 ColumnRef 与方言的说明）。
+            // 关系库的 mapping 为 null，行为不变
+            case NULL_RATE -> renderer.nullRate(table.tableName(),
+                    timeColumn, columnRef(spec, table), day, null);
+            case DISTINCT_COUNT -> renderer.distinctCount(table.tableName(),
+                    timeColumn, columnRef(spec, table), day, null);
             case FRESHNESS -> renderer.freshnessSeconds(table.tableName(), table.schemaName(),
                     timeColumn, day);
             // 人写的 SQL 表达式（ADR-0005）。四道闸门在保存前由
@@ -387,6 +389,25 @@ public class CheckRunService {
                     "指标类型 %s 尚未实现（检查「%s」）"
                             .formatted(spec.metricType(), spec.check().name()));
         };
+    }
+
+    /**
+     * 取这一列的引用（名字 + 类型）。
+     *
+     * <p>类型从 {@code gd_table_column.data_type} 读——那是接入时存的快照。
+     * **不在执行时去查 ES 元数据**：检查是高频操作，而 DESCRIBE 是额外的
+     * 一次集群往返；而且元数据快照本来就是本产品的既有设计
+     * （结构变更检测靠它）。
+     *
+     * <p>对 ES，{@code data_type} 存的是 REST 层的 mapping（{@code text} /
+     * {@code keyword} / …），渲染器据此决定是否改用 {@code .keyword}。
+     * 关系库存的是 {@code varchar(50)} 这类，渲染器不会误判。
+     */
+    private com.liusongboyy.guarddata.engine.check.ColumnRef columnRef(
+            CheckSpecParser.Parsed spec, TableRow table) {
+        String name = requireColumn(spec);
+        String type = checkMapper.selectColumnType(table.id(), name);
+        return new com.liusongboyy.guarddata.engine.check.ColumnRef(name, type);
     }
 
     private static String requireColumn(CheckSpecParser.Parsed spec) {

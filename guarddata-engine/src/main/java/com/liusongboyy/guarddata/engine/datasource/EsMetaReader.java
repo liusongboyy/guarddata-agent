@@ -46,10 +46,26 @@ public class EsMetaReader {
 
     private static final Logger log = LoggerFactory.getLogger(EsMetaReader.class);
 
-    /** ES 系统 index 前缀。这些不该出现在"可接入"列表里。 */
-    private static final List<String> SYSTEM_PREFIXES = List.of(
-            ".kibana", ".security", ".monitoring", ".watcher", ".tasks",
-            ".geoip_databases", ".apm-agent-configuration");
+    /**
+     * ES 系统 index 前缀。这些不该出现在"可接入"列表里。
+     *
+     * <p><strong>以 {@code .} 开头的一律排除</strong>，而不用前缀白名单：
+     * Elasticsearch 的约定是"点开头即内部索引"，而具体有哪些前缀
+     * 取决于装了什么插件（.ml- / .kibana / .security / .monitoring /
+     * .apm- / .fleet- / .slm- / .transform- …）。
+     *
+     * <p>实测这个集群有 3404 个索引，其中 .ml-* 系列占了几十个——
+     * 用白名单漏掉 `.ml-` 就会让内部索引混进可接入列表。
+     *
+     * <p>代价：用户如果有意建了点开头的业务索引，它会看不到。
+     * 那在 ES 里是反模式（点开头是保留给系统的），可以接受。
+     */
+    static boolean isSystemIndex(String name) {
+        if (name == null || name.isBlank()) {
+            return true;
+        }
+        return name.startsWith(".");
+    }
 
     private final QueryExecutor executor;
     private final com.liusongboyy.guarddata.engine.datasource.dialect.SqlDialect dialect;
@@ -68,21 +84,23 @@ public class EsMetaReader {
      */
     public List<MetaReader.TableMeta> listTables(String datasourceId) {
         QueryResult r = run(datasourceId, "SHOW TABLES");
-        // 列通常是 column / type / kind —— 第一列就是表名
+
+        // **列名按实际响应解析，不按文档猜。**
+        //
+        // ES 6.8.6 实测返回的是 {name, type} 两列（type 取值 BASE TABLE / VIEW），
+        // 而文档里写的是 {column, type, kind}。按文档硬编码下标的结果是
+        // 表清单整个空掉——而"空列表"看起来像"这个集群没有索引"。
+        int nameIdx = indexOf(r.columns(), "name", "column", "table");
+        int typeIdx = indexOf(r.columns(), "type", "kind");
+
         List<MetaReader.TableMeta> out = new ArrayList<>(r.rowCount());
         for (List<Object> row : r.rows()) {
-            if (row.isEmpty() || row.get(0) == null) {
+            String name = cell(row, nameIdx);
+            if (name == null || name.isBlank() || isSystemIndex(name)) {
                 continue;
             }
-            String name = String.valueOf(row.get(0));
-            if (isSystemIndex(name)) {
-                continue;
-            }
-            // kind 列（第 3 列）区分 TABLE / VIEW / ALIAS，
-            // 对应我们的 TableMeta.type
-            String kind = row.size() > 2 && row.get(2) != null
-                    ? String.valueOf(row.get(2)) : "TABLE";
-            out.add(new MetaReader.TableMeta(name, "", kind, null));
+            String kind = typeIdx >= 0 ? cell(row, typeIdx) : null;
+            out.add(new MetaReader.TableMeta(name, "", kind == null ? "TABLE" : kind, null));
         }
         log.debug("ES 数据源 {} 读到 {} 个 index", datasourceId, out.size());
         return out;
@@ -103,24 +121,59 @@ public class EsMetaReader {
         QueryResult r = run(datasourceId,
                 "DESCRIBE " + dialect.quoteIdentifier(table));
 
+        // 同 SHOW TABLES：按实际列名解析（实测是 {column, type, mapping}）
+        int colIdx = indexOf(r.columns(), "column", "name", "field");
+        int typeIdx = indexOf(r.columns(), "type");
+        int mappingIdx = indexOf(r.columns(), "mapping");
+
         List<MetaReader.ColumnMeta> out = new ArrayList<>(r.rowCount());
         for (List<Object> row : r.rows()) {
-            if (row.isEmpty() || row.get(0) == null) {
+            String name = cell(row, colIdx);
+            if (name == null || name.isBlank()) {
                 continue;
             }
-            String name = String.valueOf(row.get(0));
-            if (name.endsWith(".keyword") || name.endsWith(".text")) {
-                // 派生字段，不是真实列。见类注释
-                continue;
-            }
-            String type = row.size() > 1 && row.get(1) != null
-                    ? String.valueOf(row.get(1)) : "";
-            // ES 的映射：所有字段在 SQL 层都"可空"（文档里没有字段就是 null）。
-            // 报 false 会让"空值率检查"被排除，而那恰恰是 ES 上最需要的一类检查
-            out.add(new MetaReader.ColumnMeta(name, type, true, false, ""));
+            String type = cell(row, typeIdx);
+            String mapping = cell(row, mappingIdx);
+
+            // **不丢 .keyword，而是把它标成"可聚合的原始值"。**
+            //
+            // text 字段在 ES 里被分词了：`WHERE "time" >= '...'` 对 text
+            // 是**静默返回 0 行**的（分词后的词项无法做范围比较）。
+            // 而 `.keyword` 保留原始值，范围比较与 GROUP BY 都正确。
+            //
+            // 这在本集群上实测过：同一个时间条件，text 返回 0、keyword 返回 1。
+            // 所以对 text 字段，我们**必须**用它的 .keyword 兄弟。
+            out.add(new MetaReader.ColumnMeta(name, type, true, false,
+                    // comment 里也带上 mapping：界面要能显示"这个字段是 text 还是 keyword"，
+                    // 而人选时间列时这正是决定性的信息
+                    mapping == null ? "" : "mapping=" + mapping,
+                    mapping));
         }
         return out;
     }
+
+    /** 取一行里某一列的值。越界返回 null。 */
+    private static String cell(List<Object> row, int idx) {
+        if (idx < 0 || row == null || idx >= row.size() || row.get(idx) == null) {
+            return null;
+        }
+        return String.valueOf(row.get(idx));
+    }
+
+    /** 在列名清单里找第一个匹配的下标。找不到返回 -1。 */
+    private static int indexOf(List<String> columns, String... candidates) {
+        for (String want : candidates) {
+            for (int i = 0; i < columns.size(); i++) {
+                String c = columns.get(i);
+                if (c != null && c.equalsIgnoreCase(want)) {
+                    return i;
+                }
+            }
+        }
+        return -1;
+    }
+
+
 
     /** 跑一条元数据查询。**失败要抛，不能返回空** —— 与 MetaReader 同一判据。 */
     private QueryResult run(String datasourceId, String sql) {
@@ -132,11 +185,5 @@ public class EsMetaReader {
         }
     }
 
-    static boolean isSystemIndex(String name) {
-        if (name == null) {
-            return true;
-        }
-        String n = name.toLowerCase(Locale.ROOT);
-        return SYSTEM_PREFIXES.stream().anyMatch(n::startsWith);
-    }
+
 }

@@ -225,7 +225,9 @@ public class DatasourceService {
         try {
             var client = java.net.http.HttpClient.newBuilder()
                     .connectTimeout(java.time.Duration.ofSeconds(5)).build();
-            var body = "{\"query\":\"SHOW TABLES\",\"timeout\":\"8s\"}";
+            // 不带 timeout：ES 6.8 的 SQL 请求体只认 query / fetch_size，
+            // 多一个字段直接 400（unknown field [timeout]）。实测
+            var body = "{\"query\":\"SHOW TABLES\"}";
             var b = java.net.http.HttpRequest.newBuilder()
                     .uri(java.net.URI.create(base + "/_xpack/sql?format=json"))
                     .timeout(java.time.Duration.ofSeconds(10))
@@ -294,14 +296,19 @@ public class DatasourceService {
                             .formatted(req.dbType(), SqlDialects.supportedTypes()));
         }
         if (req.url() == null || req.url().isBlank()) {
-            throw new BusinessException(40000, "JDBC URL 不能为空");
+            throw new BusinessException(40000,
+                    isElasticsearch(req.dbType()) ? "集群地址不能为空" : "JDBC URL 不能为空");
         }
-        if (req.driverClass() == null || req.driverClass().isBlank()) {
+        // ES 没有 JDBC 驱动，不要求填
+        if (!isElasticsearch(req.dbType())
+                && (req.driverClass() == null || req.driverClass().isBlank())) {
             throw new BusinessException(40000, "驱动类名不能为空");
         }
-        if (isCreate && req.password() == null) {
+        if (isCreate && req.password() == null && !isElasticsearch(req.dbType())) {
             // 新建时允许空密码（有些库允许匿名连接），但**必须显式给空串**。
-            // 把 null 当"新建时没有密码"，会让"忘了填密码"静默成功
+            // 把 null 当"新建时没有密码"，会让"忘了填密码"静默成功。
+            //
+            // ES 除外：没开安全插件的集群本来就没有账号密码
             throw new BusinessException(40000,
                     "新建数据源时请显式提供密码；无密码请传空字符串");
         }

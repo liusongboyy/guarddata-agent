@@ -56,17 +56,19 @@ public final class MetricSqlRenderer {
      * <p>分母是 {@code COUNT(*)} 而不是 {@code COUNT(col)}——后者会把
      * NULL 行排除，算出 0%（看起来完美，实际全是空值）。
      */
-    public RenderedSql nullRate(String table, String timeColumn, String column,
+    public RenderedSql nullRate(String table, String timeColumn, ColumnRef column,
                                 LocalDate targetDay, String samplePredicate) {
-        String col = dialect.quoteIdentifier(column);
-        return aggregate("SUM(CASE WHEN %s IS NULL THEN 1 ELSE 0 END) / COUNT(*)".formatted(col),
+        String col = dialect.filterableColumn(column.name(), column.type());
+        // 空值数表达式是方言的事：ES 不支持 CASE WHEN，用 COUNT 相减
+        return aggregate(
+                dialect.nullCountExpression(col) + " / COUNT(*)",
                 table, timeColumn, targetDay, samplePredicate);
     }
 
     /** 列唯一值数。 */
-    public RenderedSql distinctCount(String table, String timeColumn, String column,
+    public RenderedSql distinctCount(String table, String timeColumn, ColumnRef column,
                                      LocalDate targetDay, String samplePredicate) {
-        String col = dialect.quoteIdentifier(column);
+        String col = dialect.filterableColumn(column.name(), column.type());
         return aggregate("COUNT(DISTINCT %s)".formatted(col),
                 table, timeColumn, targetDay, samplePredicate);
     }
@@ -115,9 +117,9 @@ public final class MetricSqlRenderer {
     }
 
     /** 枚举值集合。返回多行，不是单值。 */
-    public RenderedSql enumSet(String table, String timeColumn, String column,
+    public RenderedSql enumSet(String table, String timeColumn, ColumnRef column,
                                LocalDate targetDay, String samplePredicate) {
-        String col = dialect.quoteIdentifier(column);
+        String col = dialect.filterableColumn(column.name(), column.type());
         StringBuilder sql = new StringBuilder("SELECT DISTINCT ")
                 .append(col).append(" AS v FROM ").append(dialect.quoteIdentifier(table));
         List<Object> params = new ArrayList<>(2);
@@ -168,9 +170,10 @@ public final class MetricSqlRenderer {
      * （"未知"），而 MySQL 的 GROUP BY 会把 NULL 单独成组。
      * 用 SQL 的 COALESCE 而不是在 Java 里补，避免多一次内存扫描。
      */
-    public RenderedSql dimensionDistribution(String table, String timeColumn, String dimension,
+    public RenderedSql dimensionDistribution(String table, String timeColumn,
+                                             ColumnRef dimension,
                                              LocalDate targetDay, String samplePredicate) {
-        String dim = dialect.quoteIdentifier(dimension);
+        String dim = dialect.filterableColumn(dimension.name(), dimension.type());
         String dimExpr = "COALESCE(CAST(" + dim + " AS CHAR), '(NULL)')";
         StringBuilder sql = new StringBuilder("SELECT ")
                 .append(dimExpr).append(" AS dim_value, COUNT(*) AS cnt FROM ")

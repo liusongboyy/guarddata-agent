@@ -1,6 +1,7 @@
 package com.liusongboyy.guarddata.engine.datasource.dialect;
 
 import com.liusongboyy.guarddata.engine.check.MetricSqlRenderer;
+import com.liusongboyy.guarddata.engine.check.ColumnRef;
 import com.liusongboyy.guarddata.engine.datasource.RenderedSql;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -48,20 +49,41 @@ class ElasticsearchDialectTest {
     @Test
     void 唯一值数用COUNT_DISTINCT() {
         // ES 的 COUNT(DISTINCT) 是支持的（走 cardinality 聚合）
-        RenderedSql sql = renderer().distinctCount("orders", "dt", "user_id", DAY, null);
+        RenderedSql sql = renderer().distinctCount("orders", "dt", ColumnRef.of("user_id"), DAY, null);
         assertTrue(sql.sql().contains("COUNT(DISTINCT \"user_id\")"), sql.sql());
     }
 
     @Test
-    void 空值率的分母是总行数() {
-        RenderedSql sql = renderer().nullRate("orders", "dt", "region", DAY, null);
-        assertTrue(sql.sql().contains("COUNT(*)"), sql.sql());
-        assertTrue(sql.sql().contains("\"region\" IS NULL"), sql.sql());
+    void 空值率不用CASE_WHEN而是COUNT相减() {
+        // **ES 6.8 完全不支持 CASE WHEN**（实测三种写法都报 mismatched input 'WHEN'）。
+        // 关系库的 SUM(CASE WHEN col IS NULL THEN 1 ELSE 0 END) 在这里不能用。
+        // 等价写法：COUNT(*) - COUNT(col) —— COUNT(col) 不计 NULL。
+        RenderedSql sql = renderer().nullRate("orders", "dt", ColumnRef.of("region"), DAY, null);
+
+        assertFalse(sql.sql().contains("CASE"), "ES 不支持 CASE WHEN：" + sql.sql());
+        assertTrue(sql.sql().contains("COUNT(*) - COUNT(\"region\")"), sql.sql());
+        // 分母是总行数
+        assertTrue(sql.sql().contains("/ COUNT(*)"), sql.sql());
+    }
+
+    @Test
+    void text字段自动换成keyword() {
+        // ES 的 text 字段被分词：对 text 做范围比较会**静默返回 0 行**。
+        // 实测：同一个时间条件，text 返回 0、.keyword 返回 1。
+        // 这种"返回 0 行"是最危险的失败形态——看起来像"数据没了"
+        assertEquals("\"time.keyword\"", es.filterableColumn("time", "text"));
+        // 已经是 .keyword 的不重复加
+        assertEquals("\"time.keyword\"", es.filterableColumn("time.keyword", "keyword"));
+        // 非 text 类型原样
+        assertEquals("\"amount\"", es.filterableColumn("amount", "double"));
+        assertEquals("\"dt\"", es.filterableColumn("dt", "date"));
+        // 关系库的 mapping 为 null：原样
+        assertEquals("\"region\"", es.filterableColumn("region", null));
     }
 
     @Test
     void 维度分布用GROUP_BY() {
-        RenderedSql sql = renderer().dimensionDistribution("orders", "dt", "region", DAY, null);
+        RenderedSql sql = renderer().dimensionDistribution("orders", "dt", ColumnRef.of("region"), DAY, null);
         assertTrue(sql.sql().contains("GROUP BY"), sql.sql());
         assertTrue(sql.sql().contains("COUNT(*)"), sql.sql());
     }

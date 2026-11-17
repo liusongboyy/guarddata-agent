@@ -52,6 +52,15 @@ const tableQuery = ref('')
 // 快照表（无时间列）需要显式声明
 const snapshot = ref(false)
 
+/**
+ * 画像读哪一天的前 7 天。
+ *
+ * 留空由后端用昨天。**数据往往滞后**（T+1 甚至更久），
+ * 而写死"昨天"会让画像读到 0 行——那时维度候选全空，
+ * 行为上看起来像"画像成功了"。
+ */
+const previewDay = ref('')
+
 // ── 步骤 2：画像 ──
 const preview = ref<OnboardPreview | null>(null)
 const previewLoading = ref(false)
@@ -116,6 +125,7 @@ async function runPreview() {
       table: pickedTable.value.name,
       // 快照表按全表画像；有时间列时先用第一个候选
       timeColumn: snapshot.value ? null : (timeColumn.value ?? undefined),
+      targetDay: previewDay.value || null,
     })
     preview.value = p
     // 默认时间列：候选里的第一个
@@ -263,6 +273,16 @@ function fmtRatio(v: number): string {
       <span>
         这是一张没有时间列的纯快照表
         <em class="snapshot-check__warn">（勾选后每次检查都会全表扫描）</em>
+      </span>
+    </label>
+
+    <label class="field">
+      <span class="label">画像日期</span>
+      <input v-model="previewDay" class="input mono" type="date" :disabled="snapshot" />
+      <span class="field-note">
+        画像会读这一天往前 <b>7 天</b>的数据。留空用昨天。
+        <b>数据有滞后时一定要改这里</b>——否则画像读到 0 行，
+        维度候选会是空的，而页面上看起来"画像成功了"。
       </span>
     </label>
 

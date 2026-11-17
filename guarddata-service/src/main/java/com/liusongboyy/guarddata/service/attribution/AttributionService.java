@@ -260,12 +260,20 @@ public class AttributionService implements com.liusongboyy.guarddata.service.inc
                 .toList();
     }
 
-    /** 查一个维度的分布：{@code 取值 → 行数}。 */
+    /**
+     * 查一个维度的分布：{@code 取值 → 行数}。
+     *
+     * <p>维度的 {@code data_type} 从 {@code gd_table_column} 读——
+     * ES 的 text 字段要换成 {@code .keyword} 才能 GROUP BY（否则按词分组），
+     * 而那个信息只在接入时的快照里。
+     */
     private Map<String, Double> distribution(long datasourceId, MetricSqlRenderer renderer,
                                              TableRow table, String dimension, LocalDate day) {
+        String dimType = checkMapper.selectColumnType(table.id(), dimension);
         RenderedSql sql = renderer.dimensionDistribution(
                 table.tableName(), table.snapshot() ? null : table.timeColumn(),
-                dimension, day, null);
+                new com.liusongboyy.guarddata.engine.check.ColumnRef(dimension, dimType),
+                day, null);
         QueryResult r = executor.execute(String.valueOf(datasourceId), sql).result();
         Map<String, Double> out = new LinkedHashMap<>();
         for (List<Object> row : r.rows()) {

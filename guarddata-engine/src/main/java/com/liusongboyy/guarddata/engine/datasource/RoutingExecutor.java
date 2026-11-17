@@ -44,6 +44,30 @@ public class RoutingExecutor implements QueryExecutor {
         return jdbc.execute(datasourceId, sql);
     }
 
+    /**
+     * 元数据查询也走分派。
+     *
+     * <p>**不实现这个方法会让 ES 的元数据读取全部失败**——
+     * 接口的默认实现是"抛不支持"，而 {@code EsMetaReader} 拿到的
+     * 是路由执行器（不是 EsSqlExecutor），于是 {@code SHOW TABLES}
+     * 会报"该数据源类型不支持元数据查询"。
+     *
+     * <p>症状是"接入向导里 ES 的索引列表是空的"或 500，
+     * 而真实原因是分派器漏转发了一层。
+     */
+    @Override
+    public SqlExecutor.Execution executeMetadata(String datasourceId, String statement) {
+        String dbType = dbTypes.dbTypeOf(datasourceId);
+        if (isElasticsearch(dbType)) {
+            if (elasticsearch == null) {
+                throw new SqlExecutor.SqlExecutionException(
+                        "数据源 %s 是 Elasticsearch，但 ES 执行器未启用".formatted(datasourceId));
+            }
+            return elasticsearch.executeMetadata(datasourceId, statement);
+        }
+        return jdbc.executeMetadata(datasourceId, statement);
+    }
+
     /** ES 的类型标识（大小写不敏感）。 */
     static boolean isElasticsearch(String dbType) {
         if (dbType == null) {

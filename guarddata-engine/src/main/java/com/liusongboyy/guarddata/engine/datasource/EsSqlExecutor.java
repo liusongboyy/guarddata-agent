@@ -40,8 +40,9 @@ import java.util.concurrent.ConcurrentHashMap;
  *   <tr><td>不支持带聚合的子查询</td><td>同上 —— 我们不做嵌套</td></tr>
  *   <tr><td>{@code GROUP BY} 的结果排序受 composite 聚合限制</td>
  *       <td>归因的维度查询会按维度排序，需要带 LIMIT</td></tr>
- *   <tr><td>没有 {@code setQueryTimeout}</td>
- *       <td>超时用请求超时 + ES 的 {@code timeout} 参数双保险</td></tr>
+ *   <tr><td>6.8 <b>不支持任何 timeout 参数</b></td>
+ *       <td>body 与 URL 都会被 400 拒绝。只能靠客户端超时 —— 而那是
+ *           "我们不等了"，ES 那边的查询会继续跑完</td></tr>
  * </table>
  *
  * <h2>没有事务、没有连接池</h2>
@@ -95,7 +96,16 @@ public class EsSqlExecutor implements QueryExecutor {
 
         long t0 = System.currentTimeMillis();
         try {
-            String result = post(conn, sql.sql());
+            // **HTTP 接口没有参数绑定，必须把参数内联成字面量。**
+            //
+            // RenderedSql 的参数是为 JDBC 的 PreparedStatement 准备的（? + setObject）。
+            // 而 ES 的 SQL 接口只接受一条完整的字符串 SQL——传 ? 会得到
+            // {@code Not enough actual parameters 0}，那个报错完全不指向真实原因。
+            //
+            // 用 displaySql() 内联：它本来是为审计准备的（把参数填进占位符），
+            // 而这里恰好是它的第二个正当用途。**注入风险由 RenderedSql 本身控制**：
+            // 参数都是我们渲染时生成的（日期、int），不是用户输入。
+            String result = post(conn, sql.displaySql());
             QueryResult qr = toQueryResult(result);
             long duration = System.currentTimeMillis() - t0;
             boolean truncated = qr.rowCount() >= maxRows;
@@ -122,10 +132,14 @@ public class EsSqlExecutor implements QueryExecutor {
         // 手拼 JSON：形状固定（两个字符串字段），引 Jackson 会让 engine 的
         // 依赖面从"JDBC + 连接池"变成"再加一个 JSON 库"——而这个模块
         // 刻意只依赖 JDBC（见 pom 的 description）
-        String body = "{\"query\":" + quote(query)
-                // ES 自己也有超时：请求超时是"我们不等了"，这个是"ES 别查了"。
-                // 只设前者时，ES 那边会继续跑完——对集群是真实负担
-                + ",\"timeout\":\"" + timeoutSeconds + "s\"}";
+        //
+        // **body 里不能带 timeout。** ES 6.8 的 SQL 请求体只认 query 与
+        // fetch_size，多一个字段直接 400：
+        //   unknown field [timeout], parser not found
+        // （实测；7.x 才加。URL 上的 ?timeout= 同样被拒。）
+        // 所以超时只能靠下面的 HttpRequest.timeout —— 客户端不等了，
+        // ES 那边的查询会继续跑完。这是 6.8 的限制，无法规避。
+        String body = "{\"query\":" + quote(query) + "}";
 
         HttpRequest.Builder req = HttpRequest.newBuilder()
                 .uri(URI.create(conn.baseUrl() + SQL_PATH_68 + "?format=json"))

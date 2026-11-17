@@ -68,4 +68,21 @@ public interface CheckMapper {
 
     @Select("SELECT COUNT(*) FROM gd_check_run WHERE check_id = #{id}")
     int countRuns(@Param("id") long id);
+
+    /**
+     * 取一张表某列的 data_type。
+     *
+     * <p>对 ES 数据源，接入时把 DESCRIBE 返回的 mapping（{@code text} /
+     * {@code keyword} / {@code long} …）存进 {@code data_type}。
+     * 渲染器要靠它决定是否改用 {@code .keyword} 子字段——
+     * ES 的 text 字段被分词，直接比较会**静默返回 0 行**。
+     *
+     * @return 列类型；没有该列时 null
+     */
+    @Select("""
+            SELECT data_type FROM gd_table_column
+            WHERE table_id = #{tableId} AND column_name = #{columnName}
+            """)
+    String selectColumnType(@Param("tableId") long tableId,
+                           @Param("columnName") String columnName);
 }
