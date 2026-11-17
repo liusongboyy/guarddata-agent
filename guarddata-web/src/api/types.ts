@@ -293,7 +293,12 @@ export interface CheckSaveRequest {
   filter?: string | null
   periodCompare?: PeriodCompareName | null
   periodChangeThreshold?: number | null
+  /** 参照期偏移天数；null/0 表示用 periodCompare 的预设（环比 1、同比 7） */
+  periodOffsetDays?: number | null
+  /** 固定上限：超过即判异常 */
   fixedUpper?: number | null
+  /** 固定下限：低于即判异常 */
+  fixedLower?: number | null
   direction?: DirectionName | null
   caliber: string
   scheduleJson?: string | null

@@ -24,20 +24,39 @@ import java.util.Locale;
 public enum PeriodCompare {
 
     /**
-     * 环比：与**上一期**比。
+     * 环比：与**上一期**比。默认参照偏移 1 天。
      *
-     * <p>"上一期"是业务时间上的前一个周期（日粒度就是前一天）。
-     * 周内节奏强的序列用它会在每周一误报——那时该用同比或 MAD。
+     * <p>周内节奏强的序列用它会在每周一误报——那时该用同比或 MAD。
      */
     MOM,
 
     /**
-     * 同比：与**上一个完整周期**比。
+     * 同比：与**上一个完整周期**比。默认参照偏移 7 天（上周同一天）。
      *
-     * <p>日粒度指标同比到"上周同一天"（{@code -7 天}），
-     * 月粒度指标同比到"去年同月"。这是唯一能消掉周内节奏的参照方式。
+     * <p>这是唯一能消掉周内节奏的参照方式。
      */
     YOY;
+
+    /**
+     * 自定义参照偏移的天数。
+     *
+     * <h2>为什么要能自定义</h2>
+     *
+     * <p>「环比」与「同比」只是两个最常见的默认值，真实的对比需求远不止这两个：
+     *
+     * <ul>
+     *   <li>与 30 天前比（看月度趋势，而数据有周内节奏）</li>
+     *   <li>与 364 天前比（去年同周的同一天，对齐了星期几）</li>
+     *   <li>与 2 天前比（避开周末的"周一综合征"）</li>
+     *   <li>与 14 天前比（双周节奏的指标）</li>
+     * </ul>
+     *
+     * <p>硬编码 1 天 / 7 天会让上面这些场景无法表达，而它们都是真实需求。
+     * 所以 {@code MOM}/{@code YOY} 保留为**命名预设**（前端选中后仍可改，
+     * 界面上给了显式输入），自定义值由调用方另行传。
+     */
+    public static final int CUSTOM_MIN_DAYS = 1;
+    public static final int CUSTOM_MAX_DAYS = 3650;
 
     /**
      * 带符号的相对变化：{@code (current - reference) / |reference|}。
@@ -88,13 +107,35 @@ public enum PeriodCompare {
         }
     }
 
-    /** 参照点相对当前业务时间的偏移天数。供 service 层取参照期数据。 */
-    public int referenceOffsetDays() {
+    /**
+     * 默认参照偏移天数（预设值）。供界面预填，实际值由配置覆盖。
+     *
+     * <p>日粒度的同比是"上周同一天"（7 天），不是"去年同一天"——
+     * 一年前的数据在多数数仓里已经归档，而周节奏是最近且最强的干扰。
+     * 真要去年同周，配 364 天。
+     */
+    public int defaultOffsetDays() {
         return switch (this) {
             case MOM -> 1;
-            // 日粒度的同比是"上周同一天"，不是"去年同一天"——
-            // 一年前的数据在多数数仓里已经归档，而周节奏是最近且最强的干扰
             case YOY -> 7;
         };
+    }
+
+    /**
+     * 校验自定义偏移。
+     *
+     * <p>上界 3650（十年）：再大的偏移在数据保留期之外，配了也查不到，
+     * 而"每天查一个空分区"会让检查永远 ERROR。与其让它跑，
+     * 不如在保存时就拒绝。
+     *
+     * @throws IllegalArgumentException 超出范围
+     */
+    public static void validateOffset(int days) {
+        if (days < CUSTOM_MIN_DAYS || days > CUSTOM_MAX_DAYS) {
+            throw new IllegalArgumentException(
+                    "参照偏移必须在 %d–%d 天之间，实际 %d——再大的偏移"
+                            .formatted(CUSTOM_MIN_DAYS, CUSTOM_MAX_DAYS, days)
+                            + "在数据保留期之外，配了也查不到，只会让检查每天 ERROR");
+        }
     }
 }

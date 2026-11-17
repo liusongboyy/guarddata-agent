@@ -59,8 +59,11 @@ const form = reactive({
   caliber: '',
   direction: 'TWO_SIDED' as DirectionName,
   fixedUpper: '' as string,
+  fixedLower: '' as string,
   periodCompare: '' as '' | PeriodCompareName,
   periodChangeThreshold: '30' as string,
+  /** 自定义参照偏移天数。空 = 用预设（环比 1、同比 7） */
+  periodOffsetDays: '' as string,
 })
 
 /** 需要选列的指标类型。 */
@@ -84,6 +87,7 @@ watch(() => props.editing, (c) => {
     const detect = JSON.parse(c.detectJson) as {
       direction?: string; fixedUpper?: number
       periodCompare?: string; periodChangeThreshold?: number
+      periodOffsetDays?: number; fixedLower?: number
     }
     form.name = c.name
     form.metricType = (metric.type ?? 'ROW_COUNT') as MetricTypeName
@@ -93,7 +97,10 @@ watch(() => props.editing, (c) => {
     form.caliber = c.caliber
     form.direction = (detect.direction ?? 'TWO_SIDED') as DirectionName
     form.fixedUpper = detect.fixedUpper == null ? '' : String(detect.fixedUpper)
+    form.fixedLower = detect.fixedLower == null ? '' : String(detect.fixedLower)
     form.periodCompare = (detect.periodCompare ?? '') as '' | PeriodCompareName
+    form.periodOffsetDays = detect.periodOffsetDays == null
+      ? '' : String(detect.periodOffsetDays)
     form.periodChangeThreshold = String(
       detect.periodChangeThreshold == null ? 30 : detect.periodChangeThreshold * 100)
   } catch {
@@ -114,10 +121,26 @@ function buildRequest(): CheckSaveRequest {
     periodChangeThreshold: form.periodCompare === ''
       ? null : Number(form.periodChangeThreshold) / 100,
     fixedUpper: form.fixedUpper.trim() === '' ? null : Number(form.fixedUpper),
+    fixedLower: form.fixedLower.trim() === '' ? null : Number(form.fixedLower),
+    periodOffsetDays: form.periodCompare !== '' && form.periodOffsetDays.trim() !== ''
+      ? Number(form.periodOffsetDays) : null,
     direction: form.direction,
     caliber: form.caliber.trim(),
   }
 }
+
+/** 切换比较方式时清空自定义天数，让它回落到该方式的预设值。 */
+watch(() => form.periodCompare, () => {
+  form.periodOffsetDays = ''
+})
+
+/** 当前生效的参照天数（用于输入框的提示文案）。 */
+const effectiveOffset = computed(() => {
+  if (form.periodOffsetDays.trim() !== '') {
+    return Number(form.periodOffsetDays)
+  }
+  return form.periodCompare === 'YOY' ? 7 : 1
+})
 
 async function save() {
   busy.value = true
@@ -218,9 +241,25 @@ async function save() {
         <input
           v-model="form.fixedUpper"
           class="input mono"
-          placeholder="如 0 —— 空值率必须为 0"
+          placeholder="超过即判异常"
         />
-        <span class="field-note">业务硬约束，命中直接判异常，不看动态基线</span>
+        <span class="field-note">
+          业务硬约束：超过就直接报异常，<b>不看历史基线</b>。
+          例：空值率填 0（必须为 0）、错误率填 0.01（不超过 1%）。
+        </span>
+      </label>
+
+      <label class="field">
+        <span class="label">固定下限（可选）</span>
+        <input
+          v-model="form.fixedLower"
+          class="input mono"
+          placeholder="低于即判异常"
+        />
+        <span class="field-note">
+          同理，低于就报异常。例：行数填 1（不能为 0）、
+          唯一值数填 100（至少 100 个）。
+        </span>
       </label>
 
       <!-- 环比 / 同比 -->
@@ -233,6 +272,21 @@ async function save() {
         </select>
         <span class="field-note">
           环比适合无明显周内节奏的指标；有周内节奏时用同比。
+        </span>
+      </label>
+
+      <label v-if="form.periodCompare" class="field">
+        <span class="label">参照日期（几 天前）</span>
+        <input
+          v-model="form.periodOffsetDays"
+          class="input mono"
+          inputmode="numeric"
+          :placeholder="form.periodCompare === 'YOY' ? '7' : '1'"
+        />
+        <span class="field-note">
+          留空则用预设（环比 1 天、同比 7 天）。
+          可填 2（避开周末）、30（月趋势）、364（去年同周）等，范围 1–3650。
+          当前：<b>{{ effectiveOffset }} 天前</b>
         </span>
       </label>
 

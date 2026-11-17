@@ -177,22 +177,34 @@ public final class VerdictEvaluator {
     }
 
     /**
-     * 固定阈值。
+     * 固定阈值：**业务硬约束，不看动态基线**。
+     *
+     * <p>典型场景是「空值率必须为 0」「行数不得为 0」——
+     * 这类约束在业务上是绝对的，而动态基线会说"平时也这样，很正常"。
+     *
+     * <p>上下限都可以单独配；两侧都配时判定顺序：上限优先（"太多了"通常比
+     * "太少了"更紧急，例如空值率 vs 行数）。
      *
      * @return 触发的判定；未配阈值或未触发时 {@code null}
      */
     private static Verdict fixedThreshold(double current, Baseline baseline,
                                           DetectionSpec spec, boolean sampled) {
         Double upper = spec.fixedUpper();
-        if (upper == null) {
+        Double lower = spec.fixedLower();
+        if (upper == null && lower == null) {
             return null;
         }
         double deviation = deviationOf(current, baseline.center());
         Confidence confidence = cappedConfidence(baseline.confidence(), sampled);
 
-        if (current > upper) {
+        if (upper != null && current > upper) {
             return new Verdict(VerdictStatus.FAIL, Double.NaN, "z", deviation,
-                    "固定阈值：当前值 %.6g 超过上限 %.6g".formatted(current, upper),
+                    "硬约束：当前值 %.6g 超过上限 %.6g".formatted(current, upper),
+                    confidence);
+        }
+        if (lower != null && current < lower) {
+            return new Verdict(VerdictStatus.FAIL, Double.NaN, "z", deviation,
+                    "硬约束：当前值 %.6g 低于下限 %.6g".formatted(current, lower),
                     confidence);
         }
         return null;

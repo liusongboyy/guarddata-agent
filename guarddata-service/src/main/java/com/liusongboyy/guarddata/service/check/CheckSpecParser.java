@@ -123,6 +123,8 @@ public class CheckSpecParser {
         double naiveChange = detect.path("naiveChangeThreshold").asDouble(base.naiveChangeThreshold());
         Double fixedUpper = detect.hasNonNull("fixedUpper")
                 ? detect.get("fixedUpper").asDouble() : null;
+        Double fixedLower = detect.hasNonNull("fixedLower")
+                ? detect.get("fixedLower").asDouble() : null;
 
         // 环比 / 同比。配置形如 {"periodCompare":"YOY","periodChangeThreshold":0.3}
         com.liusongboyy.guarddata.engine.compare.PeriodCompare periodCompare = null;
@@ -135,11 +137,13 @@ public class CheckSpecParser {
             }
         }
         double periodThreshold = detect.path("periodChangeThreshold").asDouble(0.3);
+        int periodOffset = detect.path("periodOffsetDays").asInt(0);
 
         try {
             return new DetectionSpec(direction, failZ, sampledFailZ, warnZ, kindOf(type),
                     lowRatioFloor, sampledMinDeviation, base.sampledRatioToleranceFactor(),
-                    naiveChange, fixedUpper, periodCompare, periodThreshold);
+                    naiveChange, fixedUpper, fixedLower, periodCompare, periodThreshold,
+                    periodOffset);
         } catch (IllegalArgumentException e) {
             // 阈值的自洽性由 DetectionSpec 构造期校验（如采样阈值不得低于全量）
             throw bad(check, "detect_json 阈值不合法：" + e.getMessage());

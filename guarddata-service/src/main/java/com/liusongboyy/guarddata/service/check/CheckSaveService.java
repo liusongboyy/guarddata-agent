@@ -57,8 +57,8 @@ public class CheckSaveService {
     public record SaveRequest(
             long tableId, String name, String columnName, String metricType,
             String expression, String filter,
-            String periodCompare, Double periodChangeThreshold,
-            Double fixedUpper, String direction,
+            String periodCompare, Double periodChangeThreshold, Integer periodOffsetDays,
+            Double fixedUpper, Double fixedLower, String direction,
             String caliber, String scheduleJson, Boolean enabled
     ) {
     }
@@ -196,6 +196,20 @@ public class CheckSaveService {
             } catch (IllegalArgumentException e) {
                 throw new BusinessException(40000, e.getMessage());
             }
+            // 自定义偏移的上下界校验（1–3650 天）
+            if (req.periodOffsetDays() != null && req.periodOffsetDays() > 0) {
+                try {
+                    com.liusongboyy.guarddata.engine.compare.PeriodCompare
+                            .validateOffset(req.periodOffsetDays());
+                } catch (IllegalArgumentException e) {
+                    throw new BusinessException(40000, e.getMessage());
+                }
+            }
+        }
+        if (req.fixedUpper() != null && req.fixedLower() != null
+                && req.fixedLower() > req.fixedUpper()) {
+            throw new BusinessException(40000,
+                    "固定下限（%s）不能大于上限（%s）".formatted(req.fixedLower(), req.fixedUpper()));
         }
     }
 
@@ -264,10 +278,16 @@ public class CheckSaveService {
         if (req.fixedUpper() != null) {
             m.put("fixedUpper", req.fixedUpper());
         }
+        if (req.fixedLower() != null) {
+            m.put("fixedLower", req.fixedLower());
+        }
         if (req.periodCompare() != null && !req.periodCompare().isBlank()) {
             m.put("periodCompare", req.periodCompare());
             m.put("periodChangeThreshold",
                     req.periodChangeThreshold() == null ? 0.3 : req.periodChangeThreshold());
+            if (req.periodOffsetDays() != null && req.periodOffsetDays() > 0) {
+                m.put("periodOffsetDays", req.periodOffsetDays());
+            }
         }
         return toJson(m);
     }

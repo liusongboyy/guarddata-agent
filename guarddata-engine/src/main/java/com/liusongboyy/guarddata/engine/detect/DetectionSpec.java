@@ -25,9 +25,13 @@ import com.liusongboyy.guarddata.engine.compare.PeriodCompare;
  * @param sampledMinDeviation        采样模式下计数类要求的最小绝对偏离
  * @param sampledRatioToleranceFactor 采样模式比率容差倍数（留给 M3 归因用）
  * @param naiveChangeThreshold       NAIVE 模式下"大幅变化"的阈值（0.5 = 50%）
- * @param fixedUpper                 固定上限；null 表示不配
+ * @param fixedUpper                 固定上限；null 表示不配。
+ *                                   超过即判异常，**不看动态基线**
+ * @param fixedLower                 固定下限；null 表示不配
  * @param periodCompare              环比/同比；null 表示不做期间比较
  * @param periodChangeThreshold      期间比较的触发阈值（0.3 = 变化超过 30%）
+ * @param periodOffsetDays           参照期相对当前业务时间的偏移天数。
+ *                                   0 表示用 {@code periodCompare} 的预设值
  */
 public record DetectionSpec(
         Direction direction,
@@ -40,8 +44,10 @@ public record DetectionSpec(
         double sampledRatioToleranceFactor,
         double naiveChangeThreshold,
         Double fixedUpper,
+        Double fixedLower,
         PeriodCompare periodCompare,
-        double periodChangeThreshold
+        double periodChangeThreshold,
+        int periodOffsetDays
 ) {
 
     public DetectionSpec {
@@ -81,6 +87,13 @@ public record DetectionSpec(
             throw new IllegalArgumentException(
                     "期间比较阈值必须为正：" + periodChangeThreshold);
         }
+        if (periodOffsetDays != 0) {
+            PeriodCompare.validateOffset(periodOffsetDays);
+        }
+        if (fixedUpper != null && fixedLower != null && fixedLower > fixedUpper) {
+            throw new IllegalArgumentException(
+                    "固定下限（%s）不能大于上限（%s）".formatted(fixedLower, fixedUpper));
+        }
     }
 
     /**
@@ -91,25 +104,25 @@ public record DetectionSpec(
      */
     public static DetectionSpec defaults() {
         return new DetectionSpec(Direction.TWO_SIDED, 3.0, 4.0, 2.5,
-                MetricKind.COUNT, 0.005, 0.05, 1.5, 0.5, null, null, 0.3);
+                MetricKind.COUNT, 0.005, 0.05, 1.5, 0.5, null, null, null, 0.3, 0);
     }
 
     /** 空值率用：只看上侧、比率类、真值低于 0.5% 时采样下不判定。 */
     public static DetectionSpec ratioUpper() {
         return new DetectionSpec(Direction.UPPER, 3.0, 4.0, 2.5,
-                MetricKind.RATIO, 0.005, 0.05, 1.5, 0.5, null, null, 0.3);
+                MetricKind.RATIO, 0.005, 0.05, 1.5, 0.5, null, null, null, 0.3, 0);
     }
 
     /** 行数用：只看下侧、计数类、采样下还要求偏离 > 5%。 */
     public static DetectionSpec countLower() {
         return new DetectionSpec(Direction.LOWER, 3.0, 4.0, 2.5,
-                MetricKind.COUNT, 0.005, 0.05, 1.5, 0.5, null, null, 0.3);
+                MetricKind.COUNT, 0.005, 0.05, 1.5, 0.5, null, null, null, 0.3, 0);
     }
 
     /** 聚合指标（SUM/AVG）用：采样对聚合更稳，容差放得少一些。 */
     public static DetectionSpec aggregate() {
         return new DetectionSpec(Direction.TWO_SIDED, 3.0, 3.5, 2.5,
-                MetricKind.AGGREGATE, 0.005, 0.05, 1.5, 0.5, null, null, 0.3);
+                MetricKind.AGGREGATE, 0.005, 0.05, 1.5, 0.5, null, null, null, 0.3, 0);
     }
 
     /** 生效的 FAIL z 阈值。 */
@@ -125,25 +138,65 @@ public record DetectionSpec(
     public DetectionSpec withFixedUpper(Double v) {
         return new DetectionSpec(direction, zThresholdFull, zThresholdSampled, zThresholdWarn,
                 kind, lowRatioFloor, sampledMinDeviation, sampledRatioToleranceFactor,
-                naiveChangeThreshold, v, periodCompare, periodChangeThreshold);
+                naiveChangeThreshold, v, fixedLower, periodCompare, periodChangeThreshold, periodOffsetDays);
     }
 
-    /** 配环比/同比。{@code threshold} 为触发阈值（0.3 = 变化超过 30%）。 */
-    public DetectionSpec withPeriodCompare(PeriodCompare compare, double threshold) {
+    /**
+     * 配固定上下限。
+     *
+     * <p>它是**业务硬约束**，不是统计阈值：命中即判异常，不看动态基线。
+     * 典型场景是「空值率必须为 0」（upper=0）与「行数不得为 0」（lower=0）。
+     * 传 null 表示该侧不约束。
+     */
+    public DetectionSpec withFixedBounds(Double upper, Double lower) {
+        if (upper != null && lower != null && lower > upper) {
+            throw new IllegalArgumentException(
+                    "固定下限（%s）不能大于上限（%s）——两者都不可能有值满足"
+                            .formatted(lower, upper));
+        }
         return new DetectionSpec(direction, zThresholdFull, zThresholdSampled, zThresholdWarn,
                 kind, lowRatioFloor, sampledMinDeviation, sampledRatioToleranceFactor,
-                naiveChangeThreshold, fixedUpper, compare, threshold);
+                naiveChangeThreshold, upper, lower, periodCompare, periodChangeThreshold,
+                periodOffsetDays);
+    }
+
+    /** 配环比/同比（用预设偏移）。{@code threshold} 为触发阈值（0.3 = 变化超过 30%）。 */
+    public DetectionSpec withPeriodCompare(PeriodCompare compare, double threshold) {
+        return withPeriodCompare(compare, threshold, 0);
+    }
+
+    /**
+     * 配环比/同比（可选自定义偏移）。
+     *
+     * @param offsetDays 参照偏移天数；0 表示用 {@code compare} 的预设值
+     */
+    public DetectionSpec withPeriodCompare(PeriodCompare compare, double threshold,
+                                           int offsetDays) {
+        if (offsetDays != 0) {
+            PeriodCompare.validateOffset(offsetDays);
+        }
+        return new DetectionSpec(direction, zThresholdFull, zThresholdSampled, zThresholdWarn,
+                kind, lowRatioFloor, sampledMinDeviation, sampledRatioToleranceFactor,
+                naiveChangeThreshold, fixedUpper, fixedLower, compare, threshold, offsetDays);
+    }
+
+    /** 生效的参照偏移天数：自定义优先，否则用预设。 */
+    public int effectivePeriodOffsetDays() {
+        if (periodCompare == null) {
+            return 0;
+        }
+        return periodOffsetDays != 0 ? periodOffsetDays : periodCompare.defaultOffsetDays();
     }
 
     public DetectionSpec withDirection(Direction d) {
         return new DetectionSpec(d, zThresholdFull, zThresholdSampled, zThresholdWarn,
                 kind, lowRatioFloor, sampledMinDeviation, sampledRatioToleranceFactor,
-                naiveChangeThreshold, fixedUpper, periodCompare, periodChangeThreshold);
+                naiveChangeThreshold, fixedUpper, fixedLower, periodCompare, periodChangeThreshold, periodOffsetDays);
     }
 
     public DetectionSpec withKind(MetricKind k) {
         return new DetectionSpec(direction, zThresholdFull, zThresholdSampled, zThresholdWarn,
                 k, lowRatioFloor, sampledMinDeviation, sampledRatioToleranceFactor,
-                naiveChangeThreshold, fixedUpper, periodCompare, periodChangeThreshold);
+                naiveChangeThreshold, fixedUpper, fixedLower, periodCompare, periodChangeThreshold, periodOffsetDays);
     }
 }

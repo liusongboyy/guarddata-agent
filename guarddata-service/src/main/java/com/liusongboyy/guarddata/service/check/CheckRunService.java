@@ -187,7 +187,7 @@ public class CheckRunService {
         // 而那个错法看起来像"数据突然变了"
         Double referenceValue = null;
         if (spec.detectionSpec().periodCompare() != null) {
-            int offset = spec.detectionSpec().periodCompare().referenceOffsetDays();
+            int offset = spec.detectionSpec().effectivePeriodOffsetDays();
             LocalDate refDay = day.minusDays(offset);
             try {
                 RenderedSql refSql = renderForDay(spec, renderer, table, refDay);

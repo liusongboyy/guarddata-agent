@@ -91,6 +91,6 @@ class PeriodVerdictTest {
                 .withPeriodCompare(PeriodCompare.MOM, 0.3);
         Verdict v = VerdictEvaluator.evaluate(0.002, baseline(0.002), spec,
                 false, null, BaselineMode.MAD, 0.0001);
-        assertTrue(v.triggeredBy().contains("固定"), v.triggeredBy());
+        assertTrue(v.triggeredBy().contains("硬约束"), v.triggeredBy());
     }
 }

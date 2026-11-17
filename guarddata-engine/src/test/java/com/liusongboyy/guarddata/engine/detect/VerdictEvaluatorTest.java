@@ -144,7 +144,7 @@ class VerdictEvaluatorTest {
             Verdict v = VerdictEvaluator.evaluate(0.002, normalBaseline(), s, false, null,
                     BaselineMode.MAD);
             assertEquals(VerdictStatus.FAIL, v.status());
-            assertTrue(v.triggeredBy().contains("固定"),
+            assertTrue(v.triggeredBy().contains("硬约束"),
                     "固定阈值在前，triggeredBy 必须指出是它：" + v.triggeredBy());
         }
 
@@ -155,7 +155,7 @@ class VerdictEvaluatorTest {
             Verdict v = VerdictEvaluator.evaluate(500.0, normalBaseline(), s, false, null,
                     BaselineMode.MAD);
             assertEquals(VerdictStatus.FAIL, v.status());
-            assertFalse(v.triggeredBy().contains("固定"),
+            assertFalse(v.triggeredBy().contains("硬约束"),
                     "没触发固定阈值就该由 z 触发：" + v.triggeredBy());
             assertTrue(v.triggeredBy().contains("z"), v.triggeredBy());
         }

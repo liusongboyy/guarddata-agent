@@ -127,7 +127,7 @@ class MetricEvaluatorTest {
 
             MetricEvaluator.Result result = MetricEvaluator.evaluate(r);
             assertEquals(VerdictStatus.FAIL, result.verdict().status());
-            assertTrue(result.verdict().triggeredBy().contains("固定"), result.verdict().triggeredBy());
+            assertTrue(result.verdict().triggeredBy().contains("硬约束"), result.verdict().triggeredBy());
         }
     }
 
