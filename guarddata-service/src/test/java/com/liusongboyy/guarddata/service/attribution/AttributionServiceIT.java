@@ -80,7 +80,8 @@ class AttributionServiceIT {
         for (String f : List.of("sql/01-ask-datasource-table.sql",
                 "sql/02-check-and-metric-point.sql",
                 "sql/03-incident-and-alert.sql",
-                "sql/04-attribution.sql")) {
+                "sql/04-attribution.sql",
+                "sql/05-es-index-pattern.sql")) {
             runScript(META, f);
         }
 

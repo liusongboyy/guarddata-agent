@@ -76,6 +76,8 @@ class IncidentServiceIT {
         runScript("sql/01-ask-datasource-table.sql");
         runScript("sql/02-check-and-metric-point.sql");
         runScript("sql/03-incident-and-alert.sql");
+        runScript("sql/04-attribution.sql");
+        runScript("sql/05-es-index-pattern.sql");
 
         SqlSessionFactory factory = new SqlSessionFactoryBean() {{
             setDataSource(pool);

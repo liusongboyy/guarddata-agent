@@ -98,6 +98,7 @@ class AskSchemaIT {
         runScript(c, "02-check-and-metric-point.sql");
         runScript(c, "03-incident-and-alert.sql");
         runScript(c, "04-attribution.sql");
+        runScript(c, "05-es-index-pattern.sql");
     }
 
     @Test

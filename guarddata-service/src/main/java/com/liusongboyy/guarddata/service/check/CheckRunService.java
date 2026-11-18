@@ -364,22 +364,28 @@ public class CheckRunService {
     private RenderedSql render(CheckSpecParser.Parsed spec, MetricSqlRenderer renderer,
                                TableRow table, LocalDate day) {
         String timeColumn = spec.timeColumn();
+        // **ES 的表名要按索引模式解析。**
+        //
+        // ES 的"表"是一串按时间滚动的索引。通配符模式下原样使用
+        // （靠时间列过滤裁剪），日期展开模式下按 day 算出具体索引名。
+        // 关系库的 tableName() 就是物理表名，不受影响（三个 esIndex* 都是 null）
+        String tableRef = resolveTableName(table, day);
         return switch (spec.metricType()) {
-            case ROW_COUNT -> renderer.rowCount(table.tableName(), timeColumn, day, null);
+            case ROW_COUNT -> renderer.rowCount(tableRef, timeColumn, day, null);
             // ES 的 text 字段要被替换成 .keyword（见 ColumnRef 与方言的说明）。
             // 关系库的 mapping 为 null，行为不变
-            case NULL_RATE -> renderer.nullRate(table.tableName(),
+            case NULL_RATE -> renderer.nullRate(tableRef,
                     timeColumn, columnRef(spec, table), day, null);
-            case DISTINCT_COUNT -> renderer.distinctCount(table.tableName(),
+            case DISTINCT_COUNT -> renderer.distinctCount(tableRef,
                     timeColumn, columnRef(spec, table), day, null);
-            case FRESHNESS -> renderer.freshnessSeconds(table.tableName(), table.schemaName(),
+            case FRESHNESS -> renderer.freshnessSeconds(tableRef, table.schemaName(),
                     timeColumn, day);
             // 人写的 SQL 表达式（ADR-0005）。四道闸门在保存前由
             // MetricExpressionValidator 校验，这里只负责渲染。
             //
             // **保存前必须校验过**：渲染器不做校验，因为它是纯字符串拼接，
             // 而校验需要表名/时间列/列清单这些上下文。
-            case EXPRESSION -> renderer.expression(table.tableName(), timeColumn,
+            case EXPRESSION -> renderer.expression(tableRef, timeColumn,
                     spec.expression(), spec.filter(), day, null);
             // 以下两类仍未实现，**显式拒绝而不是返回一个假数字**：
             //   SCHEMA_CHANGE—— 比对元数据而不是跑聚合 SQL
@@ -389,6 +395,43 @@ public class CheckRunService {
                     "指标类型 %s 尚未实现（检查「%s」）"
                             .formatted(spec.metricType(), spec.check().name()));
         };
+    }
+
+    /**
+     * 算出这次检查要查哪个索引/表。
+     *
+     * <h2>ES 的两条路</h2>
+     *
+     * <ul>
+     *   <li>{@code WILDCARD}：原样用通配符（如 {@code sk_traffic_pos_day_*}）。
+     *       ES 会按索引名里的日期做索引级裁剪，配合时间列过滤只扫命中的分片。
+     *       <b>优先用这条</b>——它不怕日期算错</li>
+     *   <li>{@code DATED}：按目标业务时间展开成具体索引
+     *       （{@code yyyyMMdd} / {@code yyyyww} …）。
+     *       用于索引内没有时间列的场合（实测本集群的 weekly 索引就是这样）</li>
+     * </ul>
+     *
+     * <p>关系库三个字段都是 null，直接返回物理表名。
+     */
+    static String resolveTableName(TableRow table, LocalDate day) {
+        String kind = table.esIndexKind();
+        String template = table.esIndexTemplate();
+        if (kind == null || kind.isBlank() || template == null || template.isBlank()) {
+            return table.tableName();
+        }
+        try {
+            return new com.liusongboyy.guarddata.engine.datasource.EsIndexPattern(
+                    com.liusongboyy.guarddata.engine.datasource.EsIndexPattern.Kind.of(kind),
+                    template, table.esDateFormat())
+                    .resolve(day);
+        } catch (RuntimeException e) {
+            // 索引模式配错时**抛而不是回落到物理表名**：
+            // 回落会查一个叫 sk_traffic_pos_day_* 的字面索引（不存在），
+            // 返回 0 行且不报错——那是最难查的失败形态
+            throw new IllegalArgumentException(
+                    "表的 ES 索引模式配置有误（kind=%s, template=%s, format=%s）：%s"
+                            .formatted(kind, template, table.esDateFormat(), e.getMessage()), e);
+        }
     }
 
     /**

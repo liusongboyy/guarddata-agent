@@ -15,7 +15,7 @@
  *
  * 按钮上写明。这不是无副作用的操作，人点之前该知道。
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   commitOnboard,
@@ -60,6 +60,49 @@ const snapshot = ref(false)
  * 行为上看起来像"画像成功了"。
  */
 const previewDay = ref('')
+
+// ── ES 索引模式 ──
+//
+// ES 的"表"通常是一串按时间滚动的索引（sk_traffic_pos_day_20250801 …）。
+// 只接入一个具体索引，监控就永远只在看那一天。
+const esKind = ref<'' | 'WILDCARD' | 'DATED'>('')
+const esTemplate = ref('')
+const esDateFormat = ref('yyyyMMdd')
+
+/** 当前数据源是不是 ES。 */
+const isElasticsearch = computed(() =>
+  datasources.value.find((d) => d.id === datasourceId.value)?.dbType === 'ELASTICSEARCH')
+
+/** 选表后给一个通配符建议（人可改）。 */
+watch(pickedTable, (t: MetaTable | null) => {
+  if (!t || !isElasticsearch.value) {
+    esKind.value = ''
+    esTemplate.value = ''
+    return
+  }
+  // 建议：剥掉末尾日期段补 *
+  esKind.value = 'WILDCARD'
+  esTemplate.value = suggestWildcard(t.name)
+})
+
+/**
+ * 剥掉索引名末尾的日期段，补 *。
+ *
+ * **这只是建议**：名字本身带数字时会剥过头（filebeat-6.8.6-2026.09.02
+ * 会变成 filebeat-*）。所以界面上必须让人看到并改写。
+ */
+function suggestWildcard(name: string): string {
+  let end = name.length
+  while (end > 0) {
+    const c = name[end - 1]
+    if (/\d/.test(c)) { end--; continue }
+    if (/[_\-.]/.test(c) && end >= 2 && /\d/.test(name[end - 2])) { end--; continue }
+    break
+  }
+  const prefix = name.slice(0, end)
+  if (!prefix) return name + '*'
+  return /[_\-.]$/.test(prefix) ? prefix + '*' : prefix + '_*'
+}
 
 // ── 步骤 2：画像 ──
 const preview = ref<OnboardPreview | null>(null)
@@ -213,6 +256,11 @@ async function submit() {
       checks: preview.value.suggestedChecks
         .filter((_, i) => selectedChecks.value[i])
         .map(toDraft),
+      // ES 的索引模式：保存后每次检查靠它定位索引
+      esIndexKind: isElasticsearch.value && esKind.value ? esKind.value : null,
+      esIndexTemplate: isElasticsearch.value && esTemplate.value ? esTemplate.value : null,
+      esDateFormat: isElasticsearch.value && esKind.value === 'DATED'
+        ? esDateFormat.value : null,
     })
     void router.push({ name: 'checks' })
   } catch (e) {
@@ -429,6 +477,62 @@ function fmtRatio(v: number): string {
             不选维度也能接入，但出异常时只能给出「数据没进来」这类数据层结论，
             无法定位到具体切片。
           </p>
+        </section>
+
+        <!-- ES 索引模式 -->
+        <section v-if="isElasticsearch" class="panel">
+          <div class="panel__head">
+            <h2 class="panel__title">索引模式</h2>
+            <span class="panel__hint">
+              ES 的表通常是一串按时间滚动的索引。选通配符可以一次覆盖全部。
+            </span>
+          </div>
+
+          <div class="field">
+            <span class="label">模式</span>
+            <select v-model="esKind" class="input">
+              <option value="WILDCARD">通配符（推荐）——索引里有时间列时用</option>
+              <option value="DATED">按日期展开——索引里没有时间列时用</option>
+            </select>
+          </div>
+
+          <label v-if="esKind" class="field">
+            <span class="label">
+              {{ esKind === 'WILDCARD' ? '索引通配符' : '索引模板' }}
+            </span>
+            <input
+              v-model="esTemplate"
+              class="input mono"
+              :placeholder="esKind === 'WILDCARD'
+                ? 'sk_traffic_pos_day_*'
+                : 'sk_traffic_pos_day_{date}'"
+            />
+            <span class="field-note">
+              <template v-if="esKind === 'WILDCARD'">
+                用一个 <code>*</code> 覆盖所有分片。检查时会原样使用，
+                靠上面的时间列做过滤——<b>不怕日期算错</b>。
+              </template>
+              <template v-else>
+                用 <code>{date}</code> 占位。检查时按业务时间填进去。
+              </template>
+              <b>建议值仅供参考</b>：索引名本身带数字时会被剥过头
+              （如 filebeat-6.8.6-2026.09.02），请核对后再保存。
+            </span>
+          </label>
+
+          <label v-if="esKind === 'DATED'" class="field">
+            <span class="label">日期格式</span>
+            <select v-model="esDateFormat" class="input">
+              <option value="yyyyMMdd">yyyyMMdd（如 20250801）</option>
+              <option value="yyyyww">yyyyww（ISO 年周，如 202520）</option>
+              <option value="yyyy_MM_dd">yyyy_MM_dd（如 2026_09_01）</option>
+              <option value="yyyy.MM.dd">yyyy.MM.dd（如 2026.09.02）</option>
+            </select>
+            <span class="field-note">
+              年周用 ISO 周制：跨年周（12-29 ~ 01-04）会归到下一年。
+              用日历年算会得到不存在的索引，而那时返回 0 行、不报错。
+            </span>
+          </label>
         </section>
 
         <!-- 计划 -->

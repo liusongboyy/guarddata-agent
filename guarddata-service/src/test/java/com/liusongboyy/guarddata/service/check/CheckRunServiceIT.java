@@ -102,6 +102,8 @@ class CheckRunServiceIT {
         runScript(META, "sql/01-ask-datasource-table.sql");
         runScript(META, "sql/02-check-and-metric-point.sql");
         runScript(META, "sql/03-incident-and-alert.sql");
+        runScript(META, "sql/04-attribution.sql");
+        runScript(META, "sql/05-es-index-pattern.sql");
 
         // 建业务表：10 行，region 有空值
         try (Connection c = bizPool.getConnection(); Statement st = c.createStatement()) {

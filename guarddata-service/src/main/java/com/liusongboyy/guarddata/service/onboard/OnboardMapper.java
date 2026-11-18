@@ -42,10 +42,14 @@ public interface OnboardMapper {
     @Insert("""
             INSERT INTO gd_table
                 (datasource_id, schema_name, table_name, label, comment, time_column,
-                 partition_mode, is_snapshot, primary_key, enabled, created_by)
+                 partition_mode, is_snapshot, primary_key,
+                 es_index_kind, es_index_template, es_date_format,
+                 enabled, created_by)
             VALUES
                 (#{datasourceId}, #{schemaName}, #{tableName}, #{label}, #{comment},
-                 #{timeColumn}, #{partitionMode}, #{isSnapshot}, #{primaryKey}, 1, #{createdBy})
+                 #{timeColumn}, #{partitionMode}, #{isSnapshot}, #{primaryKey},
+                 #{esIndexKind}, #{esIndexTemplate}, #{esDateFormat},
+                 1, #{createdBy})
             """)
     @Options(useGeneratedKeys = true, keyProperty = "id")
     int insertTable(Map<String, Object> params);

@@ -286,6 +286,11 @@ public class OnboardService {
         table.put("partitionMode", req.snapshot() ? "NONE" : req.partitionMode());
         table.put("isSnapshot", req.snapshot());
         table.put("primaryKey", req.primaryKey());
+        // ES 的索引名模式：**保存后每次检查都靠它定位索引**。
+        // 关系库传 null，那三列在库里是 NULL
+        table.put("esIndexKind", blankToNull(req.esIndexKind()));
+        table.put("esIndexTemplate", blankToNull(req.esIndexTemplate()));
+        table.put("esDateFormat", blankToNull(req.esDateFormat()));
         table.put("createdBy", actor);
         onboardMapper.insertTable(table);
         long tableId = ((Number) table.get("id")).longValue();
@@ -429,6 +434,10 @@ public class OnboardService {
         return !"text".equals(mapping);
     }
 
+    private static String blankToNull(String v) {
+        return v == null || v.isBlank() ? null : v;
+    }
+
     private static String firstLine(String s) {
         if (s == null) {
             return "未知错误";
@@ -474,7 +483,13 @@ public class OnboardService {
     public record CommitRequest(
             long datasourceId, String schema, String table, String label, String comment,
             String timeColumn, boolean snapshot, String partitionMode, String primaryKey,
-            List<ColumnView> columns, List<CheckDraft> checks
+            List<ColumnView> columns, List<CheckDraft> checks,
+            /** ES 专用：WILDCARD / DATED；关系库传 null */
+            String esIndexKind,
+            /** ES 专用：索引名模式，如 sk_traffic_pos_day_* */
+            String esIndexTemplate,
+            /** ES 专用：DATED 的日期格式，如 yyyyMMdd */
+            String esDateFormat
     ) {
     }
 }

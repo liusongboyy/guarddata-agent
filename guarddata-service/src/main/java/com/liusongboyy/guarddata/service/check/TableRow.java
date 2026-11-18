@@ -24,6 +24,17 @@ public record TableRow(
         String primaryKey,
         String samplingJson,
         boolean enabled,
-        int checkCount
+        int checkCount,
+        /**
+         * ES 专用：{@code WILDCARD} / {@code DATED}；关系库为 null。
+         *
+         * <p>ES 的"表"通常是一串按时间滚动的索引。若只存一个具体索引名，
+         * 监控就永远只在看那一天。
+         */
+        String esIndexKind,
+        /** ES 专用：索引名模式，如 {@code sk_traffic_pos_day_*}。 */
+        String esIndexTemplate,
+        /** ES 专用：DATED 模式的日期格式，如 {@code yyyyMMdd}。 */
+        String esDateFormat
 ) {
 }

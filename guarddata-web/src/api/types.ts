@@ -257,6 +257,9 @@ export interface CheckDraft {
   scheduleJson: string
 }
 
+/** ES 的索引名模式。 */
+export type EsIndexKind = 'WILDCARD' | 'DATED'
+
 export interface OnboardCommit {
   datasourceId: number
   schema: string | null
@@ -269,6 +272,12 @@ export interface OnboardCommit {
   primaryKey: string | null
   columns: ColumnView[]
   checks: CheckDraft[]
+  /** ES 专用：WILDCARD / DATED；关系库传 null */
+  esIndexKind?: EsIndexKind | null
+  /** ES 专用：索引名模式，如 sk_traffic_pos_day_* */
+  esIndexTemplate?: string | null
+  /** ES 专用：DATED 的日期格式，如 yyyyMMdd */
+  esDateFormat?: string | null
 }
 
 // ── 检查的创建/更新 ──
