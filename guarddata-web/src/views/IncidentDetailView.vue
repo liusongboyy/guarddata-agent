@@ -180,6 +180,20 @@ const stats = computed(() => {
       -->
       <header class="page-head">
         <div class="page-head__text">
+          <!--
+            返回放在左上角、标题之上。
+            原来在页面最底部——而"回列表"是**离开**这一页的动作，
+            用户做出这个决定时不该先滚到底。
+            左上角也是浏览器"后退"在视觉上的对应位置。
+          -->
+          <RouterLink :to="{ name: 'incidents' }" class="back-link">
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M9.5 3.5 5 8l4.5 4.5" fill="none" stroke="currentColor"
+                    stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            事件列表
+          </RouterLink>
+
           <h1 class="page-title">{{ issueOf(detail.incident) }}</h1>
           <p class="sub">
             <span class="crumb mono">{{ detail.incident.tableName ?? `表 #${detail.incident.tableId}` }}</span>
@@ -193,9 +207,20 @@ const stats = computed(() => {
         <div class="page-head__actions">
           <StatusBadge :style="severityStyle(detail.incident.severity)" />
           <StatusBadge :style="incidentStyle(detail.incident.status)" />
+
+          <!--
+            动作分两档，与 iam-platform 的表格操作列同一语汇：
+            · .act          —— 轻量文字按钮，悬停才出色。日常动作用它
+            · .act-primary  —— 近黑实心，只给**一个**主操作（标记解决）
+
+            原来四个按钮全是带边框的 .btn，视觉重量相同，
+            于是"忽略"和"标记解决"看起来一样重要——而前者不可逆。
+          -->
+          <span class="act-sep" aria-hidden="true" />
           <button
             v-if="detail.incident.status === 'OPEN'"
-            class="btn"
+            type="button"
+            class="act"
             :disabled="busy"
             @click="doTransition('ACKNOWLEDGE')"
           >
@@ -203,7 +228,8 @@ const stats = computed(() => {
           </button>
           <button
             v-if="detail.incident.status !== 'RESOLVED' && detail.incident.status !== 'IGNORED'"
-            class="btn btn-primary"
+            type="button"
+            class="act act-primary"
             :disabled="busy"
             @click="doTransition('RESOLVE')"
           >
@@ -211,13 +237,14 @@ const stats = computed(() => {
           </button>
           <button
             v-if="detail.incident.status !== 'RESOLVED' && detail.incident.status !== 'IGNORED'"
-            class="btn btn-quiet"
+            type="button"
+            class="act act-danger"
             :disabled="busy"
             @click="ignore"
           >
             忽略
           </button>
-          <button class="btn btn-quiet" :disabled="busy" @click="falsePositive">
+          <button type="button" class="act" :disabled="busy" @click="falsePositive">
             这是误报
           </button>
         </div>
@@ -375,9 +402,6 @@ const stats = computed(() => {
         </div>
       </section>
 
-      <p class="back-row">
-        <RouterLink :to="{ name: 'incidents' }">← 返回事件列表</RouterLink>
-      </p>
     </div>
   </AsyncBlock>
 </template>
@@ -397,6 +421,32 @@ const stats = computed(() => {
 
 .page-head__text {
   min-width: 0;
+}
+
+.back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-bottom: var(--space-2);
+  margin-left: -4px;
+  padding: 3px 7px 3px 3px;
+  border-radius: var(--radius-sm);
+  color: var(--ink-soft);
+  font-size: var(--text-xs);
+  text-decoration: none;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+
+.back-link svg {
+  width: 14px;
+  height: 14px;
+}
+
+.back-link:hover {
+  background: var(--surface-sunk);
+  color: var(--ink);
 }
 
 .page-title {
@@ -433,8 +483,74 @@ const stats = computed(() => {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2);
+  gap: 2px;
   flex: none;
+}
+
+/* 徽标与动作之间的竖分隔：两者是不同性质的东西 */
+.act-sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 var(--space-2);
+  background: var(--line);
+}
+
+/*
+ * 动作按钮：与 iam-platform 表格操作列的 .act 同一语汇。
+ *
+ * 无边框文字按钮，悬停才出色。理由：这一页的主内容是数据，
+ * 四个带边框的按钮并排会让页头比内容还重。
+ *
+ * 高度与内边距比表格里的 .act 大一点（那里是 11.5px/4px），
+ * 因为页头按钮是**单次点击的目标**，不是一列里的小操作。
+ */
+.act {
+  padding: 6px 11px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: var(--text-sm);
+  font-family: inherit;
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out),
+    opacity var(--duration-fast) var(--ease-out);
+}
+
+.act:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+.act:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 主操作：整页只有「标记解决」用它 */
+.act-primary {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.act-primary:hover:not(:disabled) {
+  background: var(--ink);
+  color: var(--paper);
+  opacity: 0.86;
+}
+
+/* 破坏性操作：悬停时才显出危险色，常驻会让人以为这一页出错了 */
+.act-danger {
+  color: var(--ink-soft);
+}
+
+.act-danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+  color: var(--danger-ink);
 }
 
 /* ── 概览四格 ── */
@@ -631,22 +747,6 @@ const stats = computed(() => {
   gap: var(--space-3);
 }
 
-.back-row {
-  margin-top: var(--space-5);
-  font-size: var(--text-sm);
-}
-
-.back-row a {
-  color: var(--ink-soft);
-  text-decoration: none;
-}
-
-.back-row a:hover {
-  color: var(--ink);
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
 @media (max-width: 720px) {
   .page-head {
     flex-direction: column;
@@ -654,6 +754,16 @@ const stats = computed(() => {
 
   .page-head__actions {
     width: 100%;
+    gap: 4px;
+  }
+
+  /* 窄屏时分隔线换行处会很别扭，退成整行间距 */
+  .act-sep {
+    display: none;
+  }
+
+  .act {
+    padding: 8px 12px;
   }
 }
 </style>
