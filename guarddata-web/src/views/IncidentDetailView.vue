@@ -571,6 +571,8 @@ const stats = computed(() => {
   display: flex;
   flex-direction: column;
   gap: 5px;
+  /* grid 子项默认 min-width:auto，内容过宽会撑开轨道，四格就不再等宽 */
+  min-width: 0;
   padding: 16px 18px;
   background: var(--surface);
   border-radius: var(--radius);

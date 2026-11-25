@@ -334,7 +334,16 @@ function tableTitle(t: GuardTable): string {
     <div class="stat">
       <span class="stat-label">当前表检查</span>
       <b class="stat-value">{{ checks.length }}</b>
-      <span class="stat-meta">{{ selectedTable ? tableTitle(selectedTable) : '未选择' }}</span>
+      <!--
+        meta 用固定短文案，表名放 title。
+        原来直接把表名放这里——它是四格里最长的一串，而四格是等宽的，
+        长文案会把那一格撑出视觉参差（溢出 even 会被截断成一串省略号）。
+        表名在右侧检查区的工具栏里已经有了，这里不必重复。
+      -->
+      <span
+        class="stat-meta"
+        :title="selectedTable ? tableTitle(selectedTable) : undefined"
+      >{{ selectedTable ? '当前选中表' : '未选择' }}</span>
     </div>
     <div class="stat">
       <span class="stat-label">本次已执行</span>
@@ -812,6 +821,13 @@ function tableTitle(t: GuardTable): string {
   display: flex;
   flex-direction: column;
   gap: 5px;
+  /*
+   * min-width: 0 是必须的。
+   * grid 子项默认 min-width: auto —— 内容比轨道宽时会把轨道撑开，
+   * 于是四格不再等宽，而 `.stat-meta` 的 ellipsis 也永远不会触发
+   * （它没有可截断的宽度）。这是"某一格宽度不对"的常见成因。
+   */
+  min-width: 0;
   padding: 16px 18px;
   background: var(--surface);
   border-radius: var(--radius);
@@ -826,6 +842,9 @@ function tableTitle(t: GuardTable): string {
 .stat-value {
   font-family: var(--font-mono);
   font-size: 1.5rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-weight: 700;
   line-height: 1;
   letter-spacing: -0.02em;
