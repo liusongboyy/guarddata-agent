@@ -19,8 +19,6 @@ import { errorMessage } from '../api/http'
 import type { ConnectionTestResult, Datasource, DatasourceSaveRequest } from '../api/types'
 import AsyncBlock from '../components/AsyncBlock.vue'
 import DataTable from '../components/DataTable.vue'
-import PageHeader from '../components/PageHeader.vue'
-import SearchBar from '../components/SearchBar.vue'
 
 const allDatasources = ref<Datasource[]>([])
 const loading = ref(true)
@@ -59,6 +57,25 @@ const DB_TYPES = [
   // 后端按 dbType 分派到 HTTP 执行器，不走 JDBC 路径
   { value: 'ELASTICSEARCH', label: 'Elasticsearch（x-pack SQL）', driver: '' },
 ]
+
+/**
+ * 概览四格：与 iam-platform 的「用户」页同构。
+ *
+ * 回答的是「有哪些库、其中几个在用」——而表格回答「具体怎么连的」。
+ */
+const stats = computed(() => {
+  const all = allDatasources.value
+  const byType = new Map<string, number>()
+  for (const d of all) {
+    byType.set(d.dbType, (byType.get(d.dbType) ?? 0) + 1)
+  }
+  return {
+    total: all.length,
+    enabled: all.filter((d) => d.enabled).length,
+    types: byType.size,
+    withPassword: all.filter((d) => d.hasPassword).length,
+  }
+})
 
 async function load() {
   loading.value = true
@@ -150,27 +167,48 @@ async function remove(d: Datasource) {
 </script>
 
 <template>
-  <PageHeader
-    title="数据源"
-    description="被监控的数据库。密码使用 AES-GCM 加密存储，保存后连密文都不回显。"
-  >
-    <!-- 主操作放在页头右侧，与「检查」「事件」两个页面同一位置。
-         放在搜索栏里会随筛选槽浮动，而那不是"主操作"该在的地方 -->
-    <template #actions>
-      <button class="btn btn-primary" type="button" @click="openCreate">
+  <!--
+    页头与 iam-platform 的「用户」页同构：标题与说明在左，动作在右。
+  -->
+  <header class="page-head">
+    <div class="page-head__text">
+      <h1 class="page-title">数据源</h1>
+      <p class="sub">
+        被监控的数据库。密码使用 AES-GCM 加密存储，保存后连密文都不回显。
+      </p>
+    </div>
+    <div class="page-head__actions">
+      <button class="act act-primary" type="button" @click="openCreate">
         新增数据源
       </button>
-    </template>
-  </PageHeader>
+    </div>
+  </header>
 
   <p v-if="notice" class="note note-danger">{{ notice }}</p>
 
-  <SearchBar
-    v-model="query"
-    placeholder="搜索名称、类型、连接串或用户名…"
-    :filtered="datasources.length"
-    :total="allDatasources.length"
-  />
+  <!-- 概览四格 -->
+  <div class="stats">
+    <div class="stat">
+      <span class="stat-label">数据源总数</span>
+      <b class="stat-value">{{ stats.total }}</b>
+      <span class="stat-meta">{{ stats.types }} 种类型</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">启用中</span>
+      <b class="stat-value">{{ stats.enabled }}</b>
+      <span class="stat-meta">参与检查与画像</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">已配密码</span>
+      <b class="stat-value">{{ stats.withPassword }}</b>
+      <span class="stat-meta muted">AES-GCM 加密存储</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">当前筛选</span>
+      <b class="stat-value">{{ datasources.length }}</b>
+      <span class="stat-meta muted">共 {{ allDatasources.length }}</span>
+    </div>
+  </div>
 
   <!-- 表单：作为抽屉出现在列表上方，而不是弹窗。弹窗会遮住列表，
        而配置数据源时经常要对照现有配置 -->
@@ -241,14 +279,39 @@ async function remove(d: Datasource) {
     </div>
 
     <div class="form__actions">
-      <button class="btn" :disabled="busy" @click="test">测试连接</button>
-      <button class="btn btn--primary" :disabled="busy" @click="save">保存</button>
-      <button class="btn btn--quiet" :disabled="busy" @click="showForm = false">取消</button>
+      <button class="act" :disabled="busy" @click="test">测试连接</button>
+      <span class="form__spacer" />
+      <button class="act" :disabled="busy" @click="showForm = false">取消</button>
+      <button class="act act-primary" :disabled="busy" @click="save">保存</button>
     </div>
   </section>
 
   <AsyncBlock :loading="loading" :error="error" @retry="load">
-    <DataTable v-if="datasources.length > 0">
+    <section v-if="datasources.length > 0" class="table-card">
+      <div class="toolbar">
+        <label class="toolbar-search">
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5" />
+            <path d="m10.5 10.5 3 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+          </svg>
+          <input
+            v-model="query"
+            type="search"
+            placeholder="搜索名称、类型、连接串或用户名…"
+            aria-label="搜索数据源"
+          />
+          <button
+            v-if="query"
+            type="button"
+            class="toolbar-search__clear"
+            aria-label="清空搜索"
+            @click="query = ''"
+          >×</button>
+        </label>
+        <span class="count">共 {{ allDatasources.length }} 个</span>
+      </div>
+
+      <DataTable>
       <template #head>
         <tr>
           <th style="width: 150px">名称</th>
@@ -275,28 +338,291 @@ async function remove(d: Datasource) {
           <td class="tiny">{{ d.enabled ? '是' : '否' }}</td>
           <td>
             <div class="row-actions">
-              <button class="btn btn-quiet btn-sm" type="button" @click="openEdit(d)">
-                编辑
-              </button>
-              <button class="btn btn-danger btn-sm" type="button" @click="remove(d)">
-                删除
-              </button>
+              <button class="act" type="button" @click="openEdit(d)">编辑</button>
+              <button class="act act-danger" type="button" @click="remove(d)">删除</button>
             </div>
           </td>
         </tr>
       </template>
-    </DataTable>
+      </DataTable>
+    </section>
 
-    <div v-else class="empty">
+    <div v-else-if="!loading && allDatasources.length > 0" class="empty">
+      <p class="empty__title">没有匹配「{{ query }}」的数据源</p>
+      <p class="empty__hint">
+        <button type="button" class="empty__link" @click="query = ''">清空搜索</button>
+        可以看到全部 {{ allDatasources.length }} 个。
+      </p>
+    </div>
+
+    <div v-else-if="!loading" class="empty">
       <p class="empty__title">还没有数据源</p>
       <p class="empty__hint">
         先添加一个被监控的数据库，才能接入表与配置检查。
       </p>
+      <button class="act act-primary" type="button" @click="openCreate">
+        新增数据源
+      </button>
     </div>
   </AsyncBlock>
 </template>
 
 <style scoped>
+/* ── 页头 ── */
+.page-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+  margin-bottom: var(--space-5);
+}
+
+.page-head__text {
+  min-width: 0;
+}
+
+.page-title {
+  font-family: var(--font-display);
+  font-size: var(--text-2xl);
+  font-weight: 750;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+.sub {
+  max-width: 68ch;
+  margin-top: var(--space-2);
+  font-size: var(--text-sm);
+  line-height: 1.65;
+  color: var(--ink-soft);
+}
+
+.page-head__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+/* ── 动作按钮：iam-platform 表格操作列的 .act 语汇 ── */
+.act {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 11px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: var(--text-sm);
+  font-family: inherit;
+  font-weight: 550;
+  white-space: nowrap;
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out),
+    opacity var(--duration-fast) var(--ease-out);
+}
+
+.act:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+.act:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.act-primary {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.act-primary:hover:not(:disabled) {
+  background: var(--ink);
+  color: var(--paper);
+  opacity: 0.86;
+}
+
+.act-danger {
+  color: var(--ink-soft);
+}
+
+.act-danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+  color: var(--danger-ink);
+}
+
+/* 表格里的操作按钮更小：一列里的小操作，不是页头的主操作 */
+td .act {
+  padding: 4px 7px;
+  font-size: 0.75rem;
+}
+
+/* ── 概览四格 ── */
+.stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: var(--space-5);
+}
+
+@media (max-width: 780px) {
+  .stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.stat {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 16px 18px;
+  background: var(--surface);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
+}
+
+.stat-label {
+  font-size: 0.6875rem;
+  color: var(--ink-soft);
+}
+
+.stat-value {
+  font-family: var(--font-mono);
+  font-size: 1.5rem;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+.stat-meta {
+  font-size: 0.625rem;
+  color: var(--ink-faint);
+}
+
+.stat-meta.muted {
+  color: var(--ink-faint);
+}
+
+/* ── 表格卡 ── */
+.table-card {
+  background: var(--surface);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.form__spacer {
+  flex: 1;
+}
+
+.toolbar-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 280px;
+  height: 32px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunk);
+  transition: box-shadow var(--duration-fast) var(--ease-out);
+}
+
+.toolbar-search:focus-within {
+  box-shadow: var(--focus-ring);
+}
+
+.toolbar-search svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  color: var(--ink-faint);
+}
+
+.toolbar-search input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--text-xs);
+  font-family: inherit;
+  outline: none;
+}
+
+.toolbar-search input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.toolbar-search__clear {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-faint);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.toolbar-search__clear:hover {
+  color: var(--ink);
+}
+
+.count {
+  margin-left: auto;
+  font-size: var(--text-xs);
+  color: var(--ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.empty__link {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  font-size: inherit;
+}
+
+@media (max-width: 720px) {
+  .page-head {
+    flex-direction: column;
+  }
+
+  .page-head__actions {
+    width: 100%;
+  }
+
+  .form__spacer {
+  flex: 1;
+}
+
+.toolbar-search {
+    width: 100%;
+  }
+}
+
 .notice {
   padding: var(--space-2) var(--space-3);
   margin-bottom: var(--space-3);
