@@ -47,6 +47,28 @@ public class WebController {
         this.authorizedClients = authorizedClients;
     }
 
+    /**
+     * 根路径 → 管理台。
+     *
+     * <h2>为什么必须有这一条</h2>
+     *
+     * <p>网关只转发 {@code /app/**} 与 {@code /api/**}，{@code /} 不匹配任何路由——
+     * 而服务的 SPA 回退也只处理 {@code /app/…}。所以直接访问根路径时：
+     * 未登录会被安全链 302 到 IAM，**登录回来再访问 {@code /} 就是 404**。
+     *
+     * <p>那个 404 特别难判断：用户刚登录成功，看到的却是一个错误页，
+     * 第一反应是"登录坏了"。实测踩到过。
+     *
+     * <p>放行（permitAll）而不是要求登录：重定向本身不泄露任何信息，
+     * 而要求登录会让未认证时多绕一次 IAM 往返。
+     */
+    @GetMapping("/")
+    public Mono<Void> root(ServerWebExchange exchange) {
+        exchange.getResponse().setStatusCode(HttpStatus.FOUND);
+        exchange.getResponse().getHeaders().setLocation(java.net.URI.create("/app/"));
+        return exchange.getResponse().setComplete();
+    }
+
     /** 登录入口：交给 Spring Security 的授权码流程（带 PKCE）。 */
     @GetMapping("/bff/login")
     public Mono<Void> login(ServerWebExchange exchange) {

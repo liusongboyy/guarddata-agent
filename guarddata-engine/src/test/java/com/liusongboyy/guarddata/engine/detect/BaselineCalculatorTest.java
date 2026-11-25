@@ -148,6 +148,25 @@ class BaselineCalculatorTest {
         }
 
         @Test
+        void 比率类的绝对下限按量纲收口() {
+            // 历史空值率恒为 0（MAD=0）。按计数类的 1.0 下限，容差会覆盖整个
+            // 0~1 区间——14% 的空值率也会判 PASS，而症状是"这条检查从来不报"
+            double[] v = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+            BaselineSpec defaults = new BaselineSpec(
+                    BaselineMode.AUTO, 0.005, 1.0, Seasonality.NONE, 8, 4, null);
+
+            Baseline countLike = BaselineCalculator.compute(series(v), defaults, D0.plusDays(12));
+            Baseline ratioLike = BaselineCalculator.compute(series(v),
+                    defaults.forKind(MetricKind.RATIO), D0.plusDays(12));
+
+            assertEquals(1.0, countLike.sigma(), 1e-9,
+                    "不区分量纲时下限就是 1.0，覆盖整个 0~1 区间");
+            assertEquals(BaselineSpec.RATIO_ABSOLUTE_FLOOR, ratioLike.sigma(), 1e-12,
+                    "比率类必须收到 0.5 个百分点，否则 14% 会判 PASS");
+            assertTrue(ratioLike.toleranceApplied(), "仍要标记用了兜底");
+        }
+
+        @Test
         void 中心值很小时落到绝对容差下限() {
             // 中心值 0 时相对容差也是 0，必须有绝对下限兜底，否则仍然除零
             double[] v = {0, 0, 0, 0, 0, 0, 0, 0};

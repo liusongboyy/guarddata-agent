@@ -110,10 +110,21 @@ public final class MetricSqlRenderer {
         // 延迟秒数交给数据库算差值，语言中立：各家 timeDiffToNumber 都能算
         String diff = dialect.timeDiffToNumber("SECOND",
                 "MAX(" + col + ")", "?");
-        List<Object> params = new ArrayList<>(1);
+        List<Object> params = new ArrayList<>(2);
         params.add(targetDay.toString());
+        params.add(targetDay.toString());
+        // **必须限定到目标分区之内。**
+        //
+        // 不加过滤时 MAX 取的是全表最新时间，而目标时间是历史分区——
+        // 补跑过去某天会算出**负数延迟**（实测：-86400 秒），
+        // 而负数在判定里是"极其新鲜"，比异常更糟：它看起来完全正常。
+        //
+        // 过滤条件是 `< targetDay`（右开），与其余指标的左闭右开一致：
+        // 目标分区的数据落在 [targetDay-1, targetDay) 内，
+        // 而"该分区最晚到达的记录"就是不晚于 targetDay 的最大值。
         return new RenderedSql(
-                "SELECT %s FROM %s".formatted(diff, tableRef(schema, table)), params);
+                "SELECT %s FROM %s WHERE %s < ?".formatted(diff, tableRef(schema, table), col),
+                params);
     }
 
     /** 枚举值集合。返回多行，不是单值。 */

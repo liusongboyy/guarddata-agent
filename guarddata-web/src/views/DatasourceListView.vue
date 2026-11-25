@@ -153,7 +153,15 @@ async function remove(d: Datasource) {
   <PageHeader
     title="数据源"
     description="被监控的数据库。密码使用 AES-GCM 加密存储，保存后连密文都不回显。"
-  />
+  >
+    <!-- 主操作放在页头右侧，与「检查」「事件」两个页面同一位置。
+         放在搜索栏里会随筛选槽浮动，而那不是"主操作"该在的地方 -->
+    <template #actions>
+      <button class="btn btn-primary" type="button" @click="openCreate">
+        新增数据源
+      </button>
+    </template>
+  </PageHeader>
 
   <p v-if="notice" class="note note-danger">{{ notice }}</p>
 
@@ -162,13 +170,7 @@ async function remove(d: Datasource) {
     placeholder="搜索名称、类型、连接串或用户名…"
     :filtered="datasources.length"
     :total="allDatasources.length"
-  >
-    <template #filters>
-      <button class="btn btn-primary btn-sm" type="button" @click="openCreate">
-        新增数据源
-      </button>
-    </template>
-  </SearchBar>
+  />
 
   <!-- 表单：作为抽屉出现在列表上方，而不是弹窗。弹窗会遮住列表，
        而配置数据源时经常要对照现有配置 -->

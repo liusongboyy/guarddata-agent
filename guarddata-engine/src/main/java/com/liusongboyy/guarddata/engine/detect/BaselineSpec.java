@@ -78,6 +78,47 @@ public record BaselineSpec(
         return new BaselineSpec(BaselineMode.AUTO, 0.005, 1.0, Seasonality.DAILY, 8, 4, null);
     }
 
+    /**
+     * 按指标类型的量纲给绝对下限。
+     *
+     * <h2>为什么需要它</h2>
+     *
+     * <p>{@code absoluteFloor} 是"序列零波动时允许的最小波动"。它是一个**固定数**，
+     * 而指标的取值范围差了几个数量级：
+     *
+     * <ul>
+     *   <li>行数：每天几万到几十万 —— {@code 1.0} 是个合理的"1 行"</li>
+     *   <li>空值率 / 重复率：0~1 的小数 —— {@code 1.0} 覆盖整个区间，
+     *       于是**任何值都判 PASS**</li>
+     * </ul>
+     *
+     * <p>实测踩到：{@code pay_amount} 的空值率从 0% 涨到 14%，判定是 PASS。
+     * 症状是"这条检查从来不报"，而它看起来像"数据一直健康"——
+     * 那是本项目最忌讳的失败形态（ADR-0002）。
+     *
+     * <p>所以 RATIO 的下限取 {@code 0.005}（0.5 个百分点）：与相对容差同一尺度，
+     * 但不再依赖中心值——中心值为 0 时相对容差也是 0，那正是这里要兜的底。
+     *
+     * <p>这个数字同样要在 M5 用真实数据校准。
+     *
+     * @param kind 指标类型；{@code null} 时按 AGGREGATE 处理（不猜测）
+     */
+    public BaselineSpec forKind(MetricKind kind) {
+        if (kind != MetricKind.RATIO) {
+            return this;
+        }
+        return new BaselineSpec(mode, minRelativeTolerance, RATIO_ABSOLUTE_FLOOR,
+                seasonality, minHistoryForMad, minBucketSize, currentSampleRatio);
+    }
+
+    /**
+     * 比率类指标的绝对下限：0.5 个百分点。
+     *
+     * <p>取这个数的理由：比率类指标的常见噪声就在千分位到百分位之间，
+     * 0.5pp 既不会把噪声判成异常，也不会让"14% 的空值率"通过。
+     */
+    public static final double RATIO_ABSOLUTE_FLOOR = 0.005;
+
     public BaselineSpec withMode(BaselineMode newMode) {
         return new BaselineSpec(newMode, minRelativeTolerance, absoluteFloor, seasonality,
                 minHistoryForMad, minBucketSize, currentSampleRatio);

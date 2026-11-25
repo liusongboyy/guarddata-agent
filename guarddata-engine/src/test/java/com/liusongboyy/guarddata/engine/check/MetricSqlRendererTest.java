@@ -110,6 +110,17 @@ class MetricSqlRendererTest {
     }
 
     @Test
+    void 数据延迟必须限定在目标分区之内() {
+        // 不加过滤时 MAX 取全表最新时间，而目标是历史分区 → 算出负数延迟。
+        // 实测补跑昨天：-86400 秒。负数在判定里是"极其新鲜"，
+        // 比异常更糟——它看起来完全正常
+        RenderedSql sql = renderer().freshnessSeconds("orders", "dt", DAY);
+        assertTrue(sql.sql().contains("WHERE"), "必须带时间范围，否则补跑历史分区会算出负数");
+        assertTrue(sql.sql().contains("< ?"), "右开：目标分区之前的数据才算到达：" + sql.sql());
+        assertEquals(2, sql.params().size(), "目标时间出现两次（差值基准 + 过滤上界）");
+    }
+
+    @Test
     void 枚举值集合取DISTINCT加排序() {
         RenderedSql sql = renderer().enumSet("orders", "dt", ColumnRef.of("status"), DAY, null);
         assertTrue(sql.sql().toUpperCase().contains("DISTINCT"), sql.sql());

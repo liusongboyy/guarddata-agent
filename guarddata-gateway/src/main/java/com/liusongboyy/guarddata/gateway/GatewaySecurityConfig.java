@@ -63,6 +63,8 @@ public class GatewaySecurityConfig {
         return http
                 .authorizeExchange(ex -> ex
                         .pathMatchers("/actuator/health").permitAll()
+                        // 根路径只是跳到 /app/，放行免得未登录时多绕一次 IAM
+                        .pathMatchers("/").permitAll()
                         // 转发给 IAM 的路径：下游自己鉴权（IAM 的登录与授权端点）
                         .pathMatchers("/iam/**", "/oauth2/**", "/.well-known/**",
                                 "/login", "/captcha/**").permitAll()

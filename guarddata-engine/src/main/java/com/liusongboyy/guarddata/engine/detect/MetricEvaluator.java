@@ -90,8 +90,14 @@ public final class MetricEvaluator {
             throw new IllegalArgumentException("评估请求不能为空");
         }
 
-        // 基线先算：即使执行失败，落库时也要有"上次基线是什么"可查
-        Baseline baseline = BaselineCalculator.compute(req.history(), req.baselineSpec(),
+        // 基线先算：即使执行失败，落库时也要有"上次基线是什么"可查。
+        //
+        // **spec 按指标量纲收口**：比率类（空值率 0~1）与计数类（行数上万）
+        // 的取值范围差几个数量级，而 absoluteFloor 是同一个固定数。
+        // 不收口的话，0% 基线 + 1.0 的下限会让"14% 的空值率"判 PASS，
+        // 而症状是"这条检查从来不报"——见 BaselineSpec#forKind。
+        BaselineSpec spec = req.baselineSpec().forKind(req.detectionSpec().kind());
+        Baseline baseline = BaselineCalculator.compute(req.history(), spec,
                 req.targetTime());
 
         Verdict verdict = VerdictEvaluator.evaluate(req.current(), baseline,

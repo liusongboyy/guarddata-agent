@@ -254,7 +254,18 @@ public final class BaselineCalculator {
         String note;
 
         if (mad == 0.0) {
-            // 完全稳定的序列。三个候选取最大：相对容差、绝对下限
+            // 完全稳定的序列。取 max(相对容差, 绝对下限)。
+            //
+            // **绝对下限必须按量纲给**：它是一个固定数（默认 1.0），
+            // 对"每天几十万行"合适，对空值率（0~1 的小数）就荒唐了——
+            // 1.0 的容差覆盖整个可能取值区间，于是任何值都判 PASS。
+            //
+            // 实测踩到：`pay_amount` 的空值率从 0% 涨到 14%，判定却是 PASS。
+            // 症状是"这条检查从来不报"，而它看起来像"数据一直健康"——
+            // 这正是本项目最忌讳的失败形态。
+            //
+            // 所以传入的 spec 里已经按指标类型调好了 absoluteFloor
+            // （见 {@code BaselineSpec#forKind}）。这里只管取大。
             double relative = Math.abs(center) * spec.minRelativeTolerance();
             sigma = Math.max(relative, spec.absoluteFloor());
             toleranceApplied = true;

@@ -11,6 +11,8 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 const props = defineProps<{
   name: string
   username?: string | undefined
+  /** 角色标注（如「超级管理员」）。显示在用户名下方，与 iam-platform 一致。 */
+  meta?: string | undefined
 }>()
 
 const emit = defineEmits<{ logout: [] }>()
@@ -60,7 +62,8 @@ onBeforeUnmount(() => {
       <span class="user-avatar" aria-hidden="true">{{ avatar }}</span>
       <span class="user-identity">
         <b>{{ name }}</b>
-        <small v-if="username">@{{ username }}</small>
+        <small v-if="meta">{{ meta }}</small>
+        <small v-else-if="username">@{{ username }}</small>
       </span>
       <svg class="user-caret" viewBox="0 0 12 12" aria-hidden="true">
         <path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
@@ -71,6 +74,7 @@ onBeforeUnmount(() => {
       <div v-if="open" class="user-pop" role="menu" @click="close">
         <div class="user-pop-head">
           <b>{{ name }}</b>
+          <span v-if="meta" class="user-pop-account">{{ meta }}</span>
           <span v-if="username" class="user-pop-account mono">@{{ username }}</span>
         </div>
 

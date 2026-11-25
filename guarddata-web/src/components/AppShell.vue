@@ -10,7 +10,7 @@
  * 左栏那种布局适合 8+ 个入口的深层管理台（chatdata 有 8 个页）。
  * 我们只有 3 个，横排更省空间，也让"事件"这类高频页离视线更近。
  */
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { currentIdentity, currentUser, logout } from '../composables/useSession'
 import { visibleNav } from '../router'
@@ -42,6 +42,42 @@ const account = computed(() =>
  * （一闪而过，紧接着 refreshIdentity 会把它填上）。
  */
 const navItems = computed(() => visibleNav(currentIdentity.value?.permissions ?? []))
+
+/**
+ * 窄屏抽屉。
+ *
+ * 顶栏在手机上放不下「品牌 + 4 个导航项 + 去账号中心 + 用户菜单」，
+ * 硬挤的结果是每项缩成一两个字。与 iam-platform 的管理台同一做法。
+ */
+const menuOpen = ref(false)
+
+// 切路由时把抽屉与用户下拉都关掉：不关的话页面换了浮层还盖着
+watch(() => route.fullPath, () => {
+  menuOpen.value = false
+})
+
+function onKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape') menuOpen.value = false
+}
+
+onMounted(() => document.addEventListener('keydown', onKeydown))
+onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
+
+/**
+ * 角色标注。显示在用户菜单里，与 iam-platform 一致。
+ *
+ * 只翻常见的那几个：翻不出来的原样显示，总比显示一个猜的强。
+ */
+const ROLE_LABELS: Record<string, string> = {
+  super_admin: '超级管理员',
+}
+
+const roleLabel = computed(() => {
+  const roles = currentIdentity.value?.roles ?? []
+  if (roles.length === 0) return ''
+  const first = roles[0]!
+  return ROLE_LABELS[first] ?? first
+})
 </script>
 
 <template>
@@ -55,7 +91,25 @@ const navItems = computed(() => visibleNav(currentIdentity.value?.permissions ??
         <span class="brand-meta mono">GUARD</span>
       </div>
 
-      <nav class="nav" aria-label="主导航">
+      <!-- 窄屏才出现：导航收进抽屉 -->
+      <button
+        class="menu-toggle"
+        type="button"
+        :aria-expanded="menuOpen"
+        aria-controls="main-nav"
+        aria-label="导航菜单"
+        @click="menuOpen = !menuOpen"
+      >
+        <span class="menu-bar" :class="{ 'menu-bar-open': menuOpen }" />
+      </button>
+
+      <nav
+        id="main-nav"
+        class="nav"
+        :class="{ 'nav-open': menuOpen }"
+        aria-label="主导航"
+        @click="menuOpen = false"
+      >
         <RouterLink
           v-for="item in navItems"
           :key="item.name"
@@ -67,12 +121,18 @@ const navItems = computed(() => visibleNav(currentIdentity.value?.permissions ??
         </RouterLink>
       </nav>
 
-      <div class="topbar-spacer" />
+      <!--
+        「去账号中心」放在导航右侧、用户菜单之前。
+        与 iam-platform 的「去问数」同一位置、同一语义：
+        告诉人「这里不是唯一的入口，账号与权限在那边管」。
+      -->
+      <a class="iam-link" href="/iam/app/">账号中心</a>
 
       <UserMenu
         v-if="currentUser"
         :name="displayName"
         :username="account"
+        :meta="roleLabel"
         @logout="logout"
       />
     </header>
@@ -93,9 +153,14 @@ const navItems = computed(() => visibleNav(currentIdentity.value?.permissions ??
 .topbar {
   display: flex;
   align-items: center;
-  gap: var(--space-5);
-  padding: 0 32px;
-  height: 68px;
+  gap: var(--space-4);
+  padding: 0 var(--space-5);
+  /*
+   * min-height 而不是 height：合并后的导航项在窄屏放不下一行，
+   * 固定高度会让第二行溢出到内容区。
+   */
+  min-height: 68px;
+  flex-wrap: wrap;
   background: color-mix(in srgb, var(--surface) 82%, transparent);
   backdrop-filter: blur(14px);
   border-bottom: 1px solid var(--line);
@@ -176,12 +241,163 @@ const navItems = computed(() => visibleNav(currentIdentity.value?.permissions ??
   box-shadow: var(--shadow-sm);
 }
 
-.topbar-spacer {
-  flex: 1;
-}
 
 .main {
   padding: var(--space-5) 32px var(--space-7);
   min-width: 0;
+}
+
+
+/* ── 去账号中心 ── */
+.iam-link {
+  margin-left: auto;
+  font-size: var(--text-sm);
+  color: var(--ink-soft);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.iam-link:hover {
+  color: var(--accent-deep);
+}
+
+/* ── 菜单按钮：桌面隐藏，窄屏才出现 ── */
+.menu-toggle {
+  display: none;
+  margin-left: auto;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  cursor: pointer;
+  position: relative;
+}
+
+.menu-bar,
+.menu-bar::before,
+.menu-bar::after {
+  position: absolute;
+  left: 50%;
+  width: 16px;
+  height: 1.5px;
+  background: var(--ink);
+  border-radius: 1px;
+  transform: translateX(-50%);
+  transition:
+    transform var(--duration-fast) var(--ease-out),
+    opacity var(--duration-fast) var(--ease-out);
+}
+
+.menu-bar {
+  top: 50%;
+  margin-top: -0.75px;
+}
+
+.menu-bar::before,
+.menu-bar::after {
+  content: '';
+  left: 0;
+  transform: none;
+}
+
+.menu-bar::before {
+  top: -5px;
+}
+
+.menu-bar::after {
+  top: 5px;
+}
+
+/* 展开时变成 X */
+.menu-bar-open {
+  background: transparent;
+}
+
+.menu-bar-open::before {
+  transform: translateY(5px) rotate(45deg);
+}
+
+.menu-bar-open::after {
+  transform: translateY(-5px) rotate(-45deg);
+}
+
+/*
+ * 窄屏：导航收进抽屉。
+ *
+ * 与 iam-platform 同一断点（860px）与同一实现：max-height 过渡而不是
+ * display:none，否则没有动画；抽屉里必须关掉 flex-wrap，
+ * 不关的话纵向列表会并排成两栏（实测踩到）。
+ */
+@media (max-width: 860px) {
+  .topbar {
+    padding: 0 var(--space-4);
+    gap: var(--space-3);
+  }
+
+  .menu-toggle {
+    display: block;
+  }
+
+  .nav {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    right: 0;
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    gap: 2px;
+    padding: var(--space-2);
+    border-radius: 0;
+    border-bottom: 1px solid var(--line);
+    background: var(--surface);
+    box-shadow: 0 12px 24px -12px rgba(0, 0, 0, 0.18);
+    max-height: 0;
+    overflow: hidden;
+    opacity: 0;
+    pointer-events: none;
+    transition:
+      max-height var(--duration) var(--ease-out),
+      opacity var(--duration-fast) var(--ease-out);
+  }
+
+  .nav-open {
+    max-height: min(80dvh, 900px);
+    overflow-y: auto;
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .nav-item {
+    padding: 11px 14px;
+    border-radius: var(--radius);
+  }
+
+  .nav-item-active {
+    box-shadow: none;
+    background: var(--accent-soft);
+  }
+
+  /* 「账号中心」在抽屉里进不去——它是外链，窄屏时挪到导航最前 */
+  .iam-link {
+    display: none;
+  }
+
+  .main {
+    padding: var(--space-5) var(--space-4) var(--space-6);
+  }
+}
+
+/* 手机：再收紧一点 */
+@media (max-width: 520px) {
+  .wordmark {
+    font-size: 14px;
+  }
+
+  .main {
+    padding: var(--space-4) var(--space-3) var(--space-5);
+  }
 }
 </style>
