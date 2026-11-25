@@ -28,13 +28,15 @@ public interface AttributionMapper {
                  hypotheses_json, plan_json, model_key, duration_ms, created_at)
             VALUES
                 (#{incidentId}, #{anomalyId}, #{status}, #{stopReason}, #{findingsJson},
-                 NULL, #{planJson}, NULL, #{durationMs}, NOW())
+                 #{hypothesesJson}, #{planJson}, #{modelKey}, #{durationMs}, NOW())
             ON DUPLICATE KEY UPDATE
                 incident_id = VALUES(incident_id),
                 status = VALUES(status),
                 stop_reason = VALUES(stop_reason),
                 findings_json = VALUES(findings_json),
+                hypotheses_json = VALUES(hypotheses_json),
                 plan_json = VALUES(plan_json),
+                model_key = VALUES(model_key),
                 duration_ms = VALUES(duration_ms),
                 created_at = VALUES(created_at)
             """)
@@ -43,7 +45,8 @@ public interface AttributionMapper {
     @Select("""
             SELECT id, incident_id AS incidentId, anomaly_id AS anomalyId, status,
                    stop_reason AS stopReason, findings_json AS findingsJson,
-                   plan_json AS planJson, duration_ms AS durationMs
+                   hypotheses_json AS hypothesesJson, plan_json AS planJson,
+                   model_key AS modelKey, duration_ms AS durationMs
             FROM gd_attribution
             WHERE incident_id = #{incidentId}
             ORDER BY id DESC
@@ -84,7 +87,7 @@ public interface AttributionMapper {
 
     /** 归因结果的读模型。 */
     record AttributionRow(long id, long incidentId, long anomalyId, String status,
-                          String stopReason, String findingsJson, String planJson,
-                          long durationMs) {
+                          String stopReason, String findingsJson, String hypothesesJson,
+                          String planJson, String modelKey, long durationMs) {
     }
 }

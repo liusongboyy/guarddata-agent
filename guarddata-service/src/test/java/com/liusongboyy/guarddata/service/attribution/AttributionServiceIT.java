@@ -113,7 +113,25 @@ class AttributionServiceIT {
                 t.getMapper(CheckMapper.class),
                 t.getMapper(DatasourceMapper.class),
                 executor,
-                t.getMapper(com.liusongboyy.guarddata.service.check.MetricPointMapper.class));
+                t.getMapper(com.liusongboyy.guarddata.service.check.MetricPointMapper.class),
+                // 本 IT 不测假设生成（那需要模型），给一个"永远拿不到"的 provider
+                noModel());
+    }
+
+    /**
+     * 永远拿不到模型的 ObjectProvider。
+     *
+     * <p>用 Mockito mock 而不是手写实现：{@code ObjectProvider} 有十几个
+     * 默认方法，逐个实现只会让测试文件变长。这个桩只需要
+     * {@code getIfAvailable()} 返回 null（Mockito 的默认行为）。
+     *
+     * <p>本 IT 测的是归因的确定性部分（L1/L2/L3 与取数），假设生成走
+     * 降级路径——那在 {@code HypothesisWriterTest} 里有独立覆盖。
+     */
+    @SuppressWarnings("unchecked")
+    private static org.springframework.beans.factory.ObjectProvider<
+            com.liusongboyy.guarddata.engine.hypothesis.HypothesisSource> noModel() {
+        return org.mockito.Mockito.mock(org.springframework.beans.factory.ObjectProvider.class);
     }
 
     private static Configuration cfg(DataSource ds) {

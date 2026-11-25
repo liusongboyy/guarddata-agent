@@ -2,6 +2,8 @@ package com.liusongboyy.guarddata.service.attribution;
 
 import com.liusongboyy.guarddata.common.core.exception.BusinessException;
 import com.liusongboyy.guarddata.engine.attribution.Adtributor;
+import com.liusongboyy.guarddata.engine.hypothesis.HypothesisWriter;
+import com.liusongboyy.guarddata.engine.hypothesis.NumberWhitelist;
 import com.liusongboyy.guarddata.engine.attribution.AttributionEngine;
 import com.liusongboyy.guarddata.engine.attribution.Selection;
 import com.liusongboyy.guarddata.engine.attribution.AttributionPlan;
@@ -72,12 +74,23 @@ public class AttributionService implements com.liusongboyy.guarddata.service.inc
     private final DatasourceMapper datasourceMapper;
     private final QueryExecutor executor;
     private final com.liusongboyy.guarddata.service.check.MetricPointMapper points;
+    /**
+     * 写假设用的模型。**可为 null**（未配置模型时）。
+     *
+     * <p>用 ObjectProvider 注入而不是直接依赖——本模块不该因为
+     * "没配模型"就起不来，那是本地开发的常态。
+     */
+    private final org.springframework.beans.factory.ObjectProvider<
+            com.liusongboyy.guarddata.engine.hypothesis.HypothesisSource> hypothesisSource;
 
     public AttributionService(IncidentMapper incidentMapper, AttributionMapper mapper,
                               TableMapper tableMapper, CheckMapper checkMapper,
                               DatasourceMapper datasourceMapper, @org.springframework.beans.factory.annotation.Qualifier("engineQueryExecutor")
             QueryExecutor executor,
-                              com.liusongboyy.guarddata.service.check.MetricPointMapper points) {
+                              com.liusongboyy.guarddata.service.check.MetricPointMapper points,
+                              org.springframework.beans.factory.ObjectProvider<
+                                      com.liusongboyy.guarddata.engine.hypothesis.HypothesisSource>
+                                      hypothesisSource) {
         this.incidentMapper = incidentMapper;
         this.mapper = mapper;
         this.tableMapper = tableMapper;
@@ -85,6 +98,7 @@ public class AttributionService implements com.liusongboyy.guarddata.service.inc
         this.datasourceMapper = datasourceMapper;
         this.executor = executor;
         this.points = points;
+        this.hypothesisSource = hypothesisSource;
     }
 
     /**
@@ -196,6 +210,20 @@ public class AttributionService implements com.liusongboyy.guarddata.service.inc
             result = AttributionEngine.attribute(plan, slices, crossDrill, onsetSeries);
         }
 
+        // ---- M4：生成假设 ----
+        //
+        // **失败绝不拖垮归因。** 归因的确定性部分（findings）已经算完，
+        // 缺的只是措辞。让整次归因失败等于因为"写得不好"而丢掉结论。
+        HypothesisWriter.Result hypotheses;
+        try {
+            hypotheses = writeHypotheses(result.findings(), table, check, plan, primary);
+        } catch (RuntimeException e) {
+            log.warn("假设生成失败 incidentId={}（不影响 findings）：{}",
+                    incidentId, firstLine(e.getMessage()));
+            hypotheses = new HypothesisWriter.Result(List.of(), List.of(), false,
+                    NumberWhitelist.deterministicSummary(result.findings()));
+        }
+
         // ---- 落库 ----
         long duration = System.currentTimeMillis() - started;
         Map<String, Object> params = new LinkedHashMap<>();
@@ -204,6 +232,8 @@ public class AttributionService implements com.liusongboyy.guarddata.service.inc
         params.put("status", result.status().name());
         params.put("stopReason", truncate(result.stopReason(), 64));
         params.put("findingsJson", findingsJson(result));
+        params.put("hypothesesJson", hypothesesJson(hypotheses));
+        params.put("modelKey", hypotheses.modelUsed() ? "configured" : null);
         params.put("planJson", planJson(plan, dims, slices));
         params.put("durationMs", duration);
         mapper.insert(params);
@@ -281,6 +311,122 @@ public class AttributionService implements com.liusongboyy.guarddata.service.inc
                         String.valueOf(m.get("columnName")),
                         ((Number) m.get("cardinality")).longValue()))
                 .toList();
+    }
+
+    /**
+     * 生成假设。
+     *
+     * <p>三道闸门在 engine 里（{@link com.liusongboyy.guarddata.engine.hypothesis.HypothesisWriter}），
+     * 这里只负责拼提示与提取上下文。
+     */
+    private HypothesisWriter.Result writeHypotheses(
+            List<com.liusongboyy.guarddata.engine.attribution.Finding> findings,
+            TableRow table, CheckRow check,
+            com.liusongboyy.guarddata.engine.attribution.AttributionPlan plan,
+            AnomalyRow primary) {
+
+        if (findings.isEmpty()) {
+            return new HypothesisWriter.Result(List.of(), List.of(), false, null);
+        }
+
+        // 可操作性校验的具体对象：表名、列名、维度名、时间窗
+        String day = primary.ts().toLocalDate().toString();
+        List<String> timeWindow = List.of(day,
+                day.substring(5),                                   // 11-24
+                primary.ts().toLocalDate().minusDays(1).toString());
+
+        var ctx = com.liusongboyy.guarddata.engine.hypothesis.ActionabilityChecker.Context
+                .of(table.tableName(), table.label(), check == null ? null : check.name(),
+                        check == null ? null : check.columnName(), plan, timeWindow);
+
+        String prompt = buildHypothesisPrompt(findings, primary, table, check);
+
+        var source = hypothesisSource.getIfAvailable();
+        return HypothesisWriter.write(source, findings, ctx, prompt);
+    }
+
+    /**
+     * 拼提示。
+     *
+     * <p><b>只给 findings，不给原始数据。</b>看了几十行原始数字，模型会开始
+     * "自己发现规律"——而那些规律既没算过、也进不了审计。
+     * 这是 ADR-0002 在提示层的落地。
+     */
+    private static String buildHypothesisPrompt(
+            List<com.liusongboyy.guarddata.engine.attribution.Finding> findings,
+            AnomalyRow primary, TableRow table, CheckRow check) {
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("你是数据质量分析师。下面是一次异常归因的**全部已知事实**。\n");
+        sb.append("请给出 1–3 条可能原因，每条一行，并各附一句可执行的排查方向。\n\n");
+        sb.append("硬性要求：\n");
+        sb.append("1. **只能使用下面事实里出现过的数字**，不要自己算、不要估算。\n");
+        sb.append("2. 排查方向必须指向具体的表名、列名、维度取值或日期，"
+                + "不要写「加强监控」这类空话。\n");
+        sb.append("3. 证据不足以判断时，直接写「证据不足」，不要编一个像样的理由。\n\n");
+
+        sb.append("异常：").append(primary.kind())
+                .append("，表 ").append(table.tableName());
+        if (check != null) {
+            sb.append("，检查「").append(check.name()).append("」");
+        }
+        sb.append("，业务时间 ").append(primary.ts().toLocalDate()).append("\n\n");
+
+        sb.append("已知事实：\n");
+        for (var f : findings) {
+            sb.append("- [").append(f.layer()).append("] ").append(f.statement());
+            if (!f.evidence().isEmpty()) {
+                sb.append("（");
+                sb.append(f.evidence().entrySet().stream()
+                        .map(e -> e.getKey() + "=" + e.getValue())
+                        .collect(java.util.stream.Collectors.joining(", ")));
+                sb.append("）");
+            }
+            sb.append("\n");
+        }
+        return sb.toString();
+    }
+
+    /**
+     * 假设落库。**被拒的也存**——排查"为什么没有假设"时需要看到它。
+     *
+     * <p>与 {@link #findingsJson} 同样手写：结构固定，而手写能保证
+     * 无论内容里有什么字符都不会让整次归因因为序列化失败而丢掉。
+     */
+    private String hypothesesJson(HypothesisWriter.Result r) {
+        StringBuilder sb = new StringBuilder("{");
+        sb.append("\"modelUsed\":").append(r.modelUsed()).append(',');
+        sb.append("\"items\":[");
+
+        boolean first = true;
+        for (var h : r.hypotheses()) {
+            if (!first) {
+                sb.append(',');
+            }
+            first = false;
+            sb.append("{\"text\":\"").append(escape(h.text())).append("\",")
+                    .append("\"tier\":\"").append(h.tier().name()).append("\",")
+                    .append("\"tierLabel\":\"").append(escape(h.tierLabel())).append("\"}");
+        }
+        for (var h : r.rejected()) {
+            if (!first) {
+                sb.append(',');
+            }
+            first = false;
+            sb.append("{\"text\":\"").append(escape(h.text())).append("\",")
+                    .append("\"rejectedReason\":\"")
+                    .append(escape(h.rejectedReason())).append("\"}");
+        }
+        sb.append(']');
+
+        if (r.fallbackText() != null) {
+            sb.append(",\"fallbackText\":\"").append(escape(r.fallbackText())).append('"');
+        }
+        if (r.emptyReason() != null) {
+            sb.append(",\"emptyReason\":\"").append(escape(r.emptyReason())).append('"');
+        }
+        sb.append('}');
+        return sb.toString();
     }
 
     /**
@@ -564,13 +710,21 @@ public class AttributionService implements com.liusongboyy.guarddata.service.inc
         return nl < 0 ? s : s.substring(0, nl);
     }
 
-    /** 读模型（转发到 Mapper 的 record）。 */
+    /**
+     * 读模型（转发到 Mapper 的 record）。
+     *
+     * <p>{@code hypothesesJson} 是 M4 的假设数组。**它必须出现在这里**——
+     * 只落库不带回的话，接口返回里就没有它，前端以为"没生成"，
+     * 而库里明明有。实测踩到过一次。
+     */
     public record AttributionRow(long id, long incidentId, long anomalyId, String status,
-                                 String stopReason, String findingsJson, String planJson,
-                                 long durationMs) {
+                                 String stopReason, String findingsJson,
+                                 String hypothesesJson, String planJson,
+                                 String modelKey, long durationMs) {
         static AttributionRow from(AttributionMapper.AttributionRow r) {
             return new AttributionRow(r.id(), r.incidentId(), r.anomalyId(), r.status(),
-                    r.stopReason(), r.findingsJson(), r.planJson(), r.durationMs());
+                    r.stopReason(), r.findingsJson(), r.hypothesesJson(), r.planJson(),
+                    r.modelKey(), r.durationMs());
         }
     }
 }
