@@ -176,7 +176,7 @@ class CheckRunServiceIT {
         // 它不参与被验证的路径（本类测的是 SQL 渲染与判定），传一个空实现即可
         service = new CheckRunService(checkMapper, tableMapper, datasourceMapper, pointMapper,
                 new CheckSpecParser(om), executor, om, incidentService,
-                nullSchemaChange());
+                nullSchemaChange(), template.getMapper(EnumSetMapper.class));
     }
 
     /**
@@ -196,6 +196,7 @@ class CheckRunServiceIT {
         cfg.addMapper(DatasourceMapper.class);
         cfg.addMapper(CheckMapper.class);
         cfg.addMapper(TableMapper.class);
+        cfg.addMapper(EnumSetMapper.class);
         cfg.addMapper(MetricPointMapper.class);
         cfg.addMapper(IncidentMapper.class);
         cfg.addMapper(com.liusongboyy.guarddata.service.attribution.AttributionMapper.class);

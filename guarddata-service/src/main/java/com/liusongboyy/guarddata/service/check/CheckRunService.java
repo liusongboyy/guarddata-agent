@@ -30,7 +30,9 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.Map;
 
 /**
@@ -73,13 +75,15 @@ public class CheckRunService {
     private final ObjectMapper json;
     private final IncidentService incidentService;
     private final SchemaChangeService schemaChange;
+    private final EnumSetMapper enumSets;
 
     public CheckRunService(CheckMapper checkMapper, TableMapper tableMapper,
                            DatasourceMapper datasourceMapper, MetricPointMapper pointMapper,
                            CheckSpecParser parser, @org.springframework.beans.factory.annotation.Qualifier("engineQueryExecutor")
             QueryExecutor executor, ObjectMapper json,
                            IncidentService incidentService,
-                           SchemaChangeService schemaChange) {
+                           SchemaChangeService schemaChange,
+                           EnumSetMapper enumSets) {
         this.checkMapper = checkMapper;
         this.tableMapper = tableMapper;
         this.datasourceMapper = datasourceMapper;
@@ -89,6 +93,7 @@ public class CheckRunService {
         this.json = json;
         this.incidentService = incidentService;
         this.schemaChange = schemaChange;
+        this.enumSets = enumSets;
     }
 
     /**
@@ -156,6 +161,11 @@ public class CheckRunService {
         // 从没执行过的 SQL，而那比"没有 SQL"更容易误导人。
         if (spec.metricType() == com.liusongboyy.guarddata.engine.check.MetricType.SCHEMA_CHANGE) {
             return runSchemaChange(check, table, ts, startedAt, startedAtMs);
+        }
+        // **枚举值集合同理**：结果是多行（每个取值一行）而不是一个标量，
+        // 判定方式与数值基线完全不同——比的是集合本身
+        if (spec.metricType() == com.liusongboyy.guarddata.engine.check.MetricType.ENUM_SET) {
+            return runEnumSet(check, table, spec, ts, day, startedAt, startedAtMs);
         }
 
         // ---- 渲染 + 执行 ----
@@ -297,6 +307,205 @@ public class CheckRunService {
         return new RunResult(runId, checkId, ts, verdict.status().name(), currentValue,
                 baseline.describe(), verdict.triggeredBy(), executedSql, pointWritten,
                 anomalyId);
+    }
+
+    /**
+     * 枚举值集合检查的执行。
+     *
+     * <h2>为什么单独一条路径</h2>
+     *
+     * <p>{@code enumSet} 渲染出来的 SQL 返回**多行**（每个取值一行），
+     * 而数值指标都是单值。用 {@code scalar()} 取会被截成第一行——
+     * 那会让"取值集合变了"永远检测不出来，而看起来一切正常。
+     *
+     * <h2>value 存基数，集合存另一张表</h2>
+     *
+     * <p>{@code gd_metric_point.value} 是 decimal，装不下集合。所以：
+     * <ul>
+     *   <li>{@code value} = 基数，仍可画趋势、仍可看"取值变多还是变少"</li>
+     *   <li>{@code gd_enum_set_snapshot} = 集合本身，用于精确比对</li>
+     * </ul>
+     *
+     * <p>只存基数是不够的：{@code {A,B}} → {@code {A,C}} 的基数都是 2，
+     * 而那是一次真实的口径变化。
+     *
+     * <h2>判定不看 z 值</h2>
+     *
+     * <p>「新增了一个取值」没有"偏离几个 σ"可言。判定是集合的差集，
+     * 严重度按"变了什么"分档（见 {@link EnumSetComparator#severityOf}）。
+     */
+    private RunResult runEnumSet(CheckRow check, TableRow table, CheckSpecParser.Parsed spec,
+                                 LocalDateTime ts, LocalDate day,
+                                 LocalDateTime startedAt, long startedAtMs) {
+        String datasourceType = datasourceMapper.selectById(table.datasourceId()) == null
+                ? null : datasourceMapper.selectById(table.datasourceId()).dbType();
+        if (datasourceType == null) {
+            throw new BusinessException(40400,
+                    "检查所属表的数据源不存在：datasourceId=" + table.datasourceId());
+        }
+        MetricSqlRenderer renderer = new MetricSqlRenderer(SqlDialects.of(datasourceType));
+
+        RenderedSql sql;
+        try {
+            String col = spec.columnName();
+            if (col == null || col.isBlank()) {
+                throw new IllegalArgumentException("枚举值检查必须指定列");
+            }
+            String colType = checkMapper.selectColumnType(table.id(), col);
+            sql = renderer.enumSet(table.tableName(),
+                    table.snapshot() ? null : table.timeColumn(),
+                    new com.liusongboyy.guarddata.engine.check.ColumnRef(col, colType),
+                    day, null);
+        } catch (IllegalArgumentException e) {
+            throw new BusinessException(40001,
+                    "检查「%s」无法渲染 SQL：%s".formatted(check.name(), e.getMessage()));
+        }
+
+        Set<String> current = new LinkedHashSet<>();
+        String failure = null;
+        long scannedRows = 0;
+
+        try {
+            SqlExecutor.Execution exec =
+                    executor.execute(String.valueOf(table.datasourceId()), sql);
+            scannedRows = exec.result().rowCount();
+            for (List<Object> row : exec.result().rows()) {
+                if (row.isEmpty() || row.get(0) == null) {
+                    continue;
+                }
+                current.add(String.valueOf(row.get(0)));
+            }
+            if (current.isEmpty()) {
+                // 空集合可能意味着"这一列全是 NULL"或"分区没有数据"。
+                // 报成"集合变为空"会让人以为取值被清空了
+                failure = "取值集合为空（该分区没有数据，或该列全是 NULL）";
+            }
+        } catch (SqlExecutor.SqlExecutionException e) {
+            failure = e.getMessage();
+            log.warn("枚举值检查执行失败 checkId={}：{}", check.id(), e.getMessage());
+        }
+
+        // 与基线比对：严格早于当期，避免自己与自己比
+        EnumSetMapper.Snapshot prev = failure == null
+                ? enumSets.selectLatestBefore(check.id(), ts) : null;
+        Set<String> baseline = prev == null ? null
+                : com.liusongboyy.guarddata.engine.check.EnumSetComparator
+                    .deserialize(prev.valuesEnc());
+
+        var cmp = com.liusongboyy.guarddata.engine.check.EnumSetComparator
+                .compare(baseline, current);
+
+        VerdictStatus status;
+        String triggeredBy;
+        if (failure != null) {
+            status = VerdictStatus.ERROR;
+            triggeredBy = failure;
+        } else if (!cmp.hasBaseline()) {
+            status = VerdictStatus.OBSERVING;
+            triggeredBy = cmp.summarize();
+        } else if (cmp.changed()) {
+            status = VerdictStatus.FAIL;
+            triggeredBy = cmp.summarize();
+        } else {
+            status = VerdictStatus.PASS;
+            triggeredBy = cmp.summarize();
+        }
+
+        long durationMs = System.currentTimeMillis() - startedAtMs;
+        double value = current.size();
+
+        // 执行记录
+        Map<String, Object> run = new LinkedHashMap<>();
+        run.put("checkId", check.id());
+        run.put("ts", ts);
+        run.put("status", status.name());
+        run.put("startedAt", startedAt);
+        run.put("durationMs", durationMs);
+        run.put("scannedRows", scannedRows == 0 ? null : scannedRows);
+        run.put("sampled", false);
+        run.put("sampleRatio", null);
+        run.put("executedSql", sql.displaySql());
+        // score 存"变化项数"而不是 z 值：界面可以据此说"变了 2 项"
+        run.put("score", (double) (cmp.added().size() + cmp.removed().size()));
+        run.put("scoreKind", "count");
+        run.put("deviation", null);
+        run.put("triggeredBy", truncate(triggeredBy, 500));
+        run.put("confidence", Confidence.HIGH.name());
+        run.put("baselineJson", null);
+        run.put("errorMessage", failure == null ? null : truncate(failure, 1000));
+        pointMapper.upsertRun(run);
+
+        Long runId = pointMapper.findRunId(check.id(), ts);
+        if (runId == null) {
+            throw new IllegalStateException(
+                    "执行记录写入后查不到（checkId=%d ts=%s）".formatted(check.id(), ts));
+        }
+
+        boolean pointWritten = status.producesMetricPoint() && failure == null;
+        if (pointWritten) {
+            Map<String, Object> point = new LinkedHashMap<>();
+            point.put("checkId", check.id());
+            point.put("ts", ts);
+            point.put("collectedAt", LocalDateTime.now());
+            point.put("value", BigDecimal.valueOf(value));
+            point.put("rowCount", scannedRows == 0 ? null : scannedRows);
+            point.put("sampled", false);
+            point.put("sampleRatio", null);
+            point.put("runId", runId);
+            pointMapper.upsertPoint(point);
+
+            // 集合快照：下一次比对靠它
+            Map<String, Object> snap = new LinkedHashMap<>();
+            snap.put("checkId", check.id());
+            snap.put("ts", ts);
+            snap.put("collectedAt", LocalDateTime.now());
+            snap.put("cardinality", current.size());
+            snap.put("valuesEnc", com.liusongboyy.guarddata.engine.check.EnumSetComparator
+                    .serialize(current));
+            snap.put("runId", runId);
+            enumSets.upsert(snap);
+        }
+
+        Long anomalyId = null;
+        if (status.alerts()) {
+            anomalyId = recordEnumAnomaly(check, table, runId, ts, status, cmp, failure);
+        }
+
+        log.info("枚举值检查完成 checkId={} status={} 取值={} 新增={} 消失={} 耗时={}ms",
+                check.id(), status, current.size(), cmp.added().size(),
+                cmp.removed().size(), durationMs);
+
+        return new RunResult(runId, check.id(), ts, status.name(), value,
+                cmp.summarize(), triggeredBy, sql.displaySql(), pointWritten, anomalyId);
+    }
+
+    /** 枚举值变更的异常记录。 */
+    private Long recordEnumAnomaly(CheckRow check, TableRow table, long runId,
+                                   LocalDateTime ts, VerdictStatus status,
+                                   com.liusongboyy.guarddata.engine.check.EnumSetComparator.Result cmp,
+                                   String failure) {
+        boolean monitoringFailure = status == VerdictStatus.ERROR;
+        AnomalySeverity severity = monitoringFailure
+                ? AnomalySeverity.HIGH
+                : com.liusongboyy.guarddata.engine.check.EnumSetComparator.severityOf(cmp);
+        if (severity == null) {
+            severity = AnomalySeverity.MEDIUM;
+        }
+
+        AnomalyRow row = new AnomalyRow(
+                0,
+                check.id(),
+                table.id(),
+                runId,
+                ts,
+                LocalDateTime.now(),
+                severity.name(),
+                AnomalyKind.ENUM_SET_CHANGED.name(),
+                monitoringFailure,
+                null, null, null, null, null,
+                Confidence.HIGH.name(),
+                null);
+        return incidentService.recordAnomaly(row);
     }
 
     /**
@@ -548,11 +757,11 @@ public class CheckRunService {
             case SCHEMA_CHANGE -> throw new IllegalStateException(
                     "SCHEMA_CHANGE 应该走 runSchemaChange 分支（检查「%s」）"
                             .formatted(spec.check().name()));
-            // ENUM_SET 仍未实现：结果是**集合**不是单值，判定方式与 z 完全不同。
-            // 返回 0 或 null 会让"这条检查从不报"看起来像"数据一直健康"
-            case ENUM_SET -> throw new IllegalArgumentException(
-                    "指标类型 %s 尚未实现（检查「%s」）"
-                            .formatted(spec.metricType(), spec.check().name()));
+            // **ENUM_SET 也不该走到这里**：它在 runOnce 开头分流了
+            // （结果是多行，不是标量）。走到这里说明分流逻辑坏了
+            case ENUM_SET -> throw new IllegalStateException(
+                    "ENUM_SET 应该走 runEnumSet 分支（检查「%s」）"
+                            .formatted(spec.check().name()));
         };
     }
 

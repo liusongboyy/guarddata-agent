@@ -100,6 +100,8 @@ class AskSchemaIT {
         runScript(c, "04-attribution.sql");
         runScript(c, "05-es-index-pattern.sql");
         runScript(c, "07-anomaly-unique.sql");
+        runScript(c, "08-fix-column-ordinal.sql");
+        runScript(c, "09-enum-set-snapshot.sql");
     }
 
     @Test
