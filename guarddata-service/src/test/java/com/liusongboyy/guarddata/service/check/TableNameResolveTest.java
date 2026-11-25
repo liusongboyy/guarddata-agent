@@ -20,8 +20,8 @@ class TableNameResolveTest {
     private static final LocalDate DAY = LocalDate.of(2025, 8, 1);
 
     private static TableRow table(String name, String kind, String template, String format) {
-        return new TableRow(1, 1, null, name, null, null, "dt", "RANGE", false,
-                null, null, true, 0, kind, template, format);
+        return new TableRow(1, 1, "演示库", "MYSQL5.7", null, name, null, null, "dt", "RANGE",
+                false, null, null, true, 0, kind, template, format);
     }
 
     @Test

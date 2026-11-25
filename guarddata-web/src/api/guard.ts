@@ -51,6 +51,15 @@ export const listTables = (datasourceId?: number | null) => {
   return get<GuardTable[]>(`${BASE}/admin/tables${q}`)
 }
 
+/**
+ * 移除接入。
+ *
+ * 移除的是**接入登记**（gd_table 与列快照），不是业务库里的表——
+ * 本产品从不写业务库。有检查/异常/事件时后端会拒绝并说明原因。
+ */
+export const removeTable = (id: number) =>
+  del<void>(`${BASE}/admin/tables/${id}`)
+
 // ── 接入向导 ──
 
 /** 数据源里可接入的表（已排除接入过的）。 */

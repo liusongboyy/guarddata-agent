@@ -18,7 +18,7 @@
  * 副标题写明它会查库，避免人以为这是个无副作用的操作。
  */
 import { computed, onMounted, ref, watch } from 'vue'
-import { deleteCheck, listChecks, listTables, runCheck } from '../api/guard'
+import { deleteCheck, listChecks, listTables, removeTable, runCheck } from '../api/guard'
 import { errorMessage } from '../api/http'
 import type { Check, GuardTable, RunResult } from '../api/types'
 import { formatTime, verdictStyle } from '../api/verdict'
@@ -54,13 +54,54 @@ const tableQuery = ref('')
 const tablePage = ref(1)
 const TABLE_PAGE_SIZE = 8
 
+/**
+ * 数据源分组。
+ *
+ * <p>多库实例时"有哪些表"这个问题必须先回答"哪个库"，否则 20 张表平铺
+ * 在一起看不出它们属于哪个集群。分组标签显示数据源名与类型。
+ *
+ * <p>**按数据源 id 分组而不是按名字**：两个库可以同名（不同环境）。
+ */
+interface DatasourceGroup {
+  id: number
+  name: string
+  type: string
+  count: number
+}
+
+const datasourceGroups = computed<DatasourceGroup[]>(() => {
+  const m = new Map<number, DatasourceGroup>()
+  for (const t of tables.value) {
+    let g = m.get(t.datasourceId)
+    if (!g) {
+      g = {
+        id: t.datasourceId,
+        name: t.datasourceName ?? `数据源 #${t.datasourceId}（已移除）`,
+        type: t.datasourceType ?? '',
+        count: 0,
+      }
+      m.set(t.datasourceId, g)
+    }
+    g.count++
+  }
+  return [...m.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh'))
+})
+
+/** 当前筛选的数据源；null = 全部 */
+const datasourceFilter = ref<number | null>(null)
+
 const filteredTables = computed<GuardTable[]>(() => {
   const q = tableQuery.value.trim().toLowerCase()
-  if (!q) return tables.value
-  return tables.value.filter((t) =>
-    tableTitle(t).toLowerCase().includes(q)
-    || t.tableName.toLowerCase().includes(q)
-    || (t.schemaName ?? '').toLowerCase().includes(q))
+  return tables.value.filter((t) => {
+    if (datasourceFilter.value != null && t.datasourceId !== datasourceFilter.value) {
+      return false
+    }
+    if (!q) return true
+    return tableTitle(t).toLowerCase().includes(q)
+      || t.tableName.toLowerCase().includes(q)
+      || (t.schemaName ?? '').toLowerCase().includes(q)
+      || (t.datasourceName ?? '').toLowerCase().includes(q)
+  })
 })
 
 const pagedTables = computed<GuardTable[]>(() => {
@@ -68,8 +109,14 @@ const pagedTables = computed<GuardTable[]>(() => {
   return filteredTables.value.slice(start, start + TABLE_PAGE_SIZE)
 })
 
-// 搜索变化回第一页：留在第 3 页而结果只有 1 页时会显示空白
+// 搜索或切数据源都回第一页：留在第 3 页而结果只有 1 页时会显示空白
 watch(tableQuery, () => { tablePage.value = 1 })
+watch(datasourceFilter, () => { tablePage.value = 1 })
+
+/** 点击数据源标签：再点一次取消筛选（回到全部）。 */
+function pickDatasource(id: number) {
+  datasourceFilter.value = datasourceFilter.value === id ? null : id
+}
 
 // ── 检查列表的搜索与分页 ──
 const query = ref('')
@@ -128,6 +175,35 @@ async function loadTables() {
     tablesError.value = e
   } finally {
     tablesLoading.value = false
+  }
+}
+
+/**
+ * 移除接入。
+ *
+ * 写「移除接入」而不是「删除」：删的是接入登记，不是业务库里的表。
+ * 有检查/异常/事件时后端会拒绝并说明原因——这里把原话显示出来，
+ * 而不是把它包成一句「操作失败」。
+ */
+async function removeTableEntry(t: GuardTable) {
+  const name = tableTitle(t)
+  if (!window.confirm(
+    `移除「${name}」的接入？\n\n`
+    + '这只会移除本系统的接入登记与列快照，不会改动业务库里的表。\n'
+    + '若它还有检查、异常或事件，后端会拒绝并告诉你还差什么。')) {
+    return
+  }
+  notice.value = ''
+  try {
+    await removeTable(t.id)
+    // 移除了当前选中的表：清掉右侧，避免停在一个已不存在的表上
+    if (selectedId.value === t.id) {
+      selectedId.value = null
+      checks.value = []
+    }
+    await loadTables()
+  } catch (e) {
+    notice.value = errorMessage(e)
   }
 }
 
@@ -268,8 +344,45 @@ function tableTitle(t: GuardTable): string {
           </button>
         </label>
 
+        <!--
+          数据源筛选：横向可滚动的标签带。
+          多个库时它是"先选库再选表"的第一步；只有一个库时整条隐藏
+          （一个选项的筛选器只是噪音）。
+        -->
+        <div v-if="datasourceGroups.length > 1" class="ds-filter" role="group" aria-label="按数据源筛选">
+          <button
+            type="button"
+            class="ds-chip"
+            :class="{ 'ds-chip--on': datasourceFilter === null }"
+            :aria-pressed="datasourceFilter === null"
+            @click="datasourceFilter = null"
+          >
+            全部
+            <span class="ds-chip__n mono">{{ tables.length }}</span>
+          </button>
+          <button
+            v-for="g in datasourceGroups"
+            :key="g.id"
+            type="button"
+            class="ds-chip"
+            :class="{ 'ds-chip--on': datasourceFilter === g.id }"
+            :aria-pressed="datasourceFilter === g.id"
+            :title="g.type ? `${g.name} · ${g.type}` : g.name"
+            @click="pickDatasource(g.id)"
+          >
+            <span class="ds-chip__name">{{ g.name }}</span>
+            <span class="ds-chip__n mono">{{ g.count }}</span>
+          </button>
+        </div>
+
         <ul v-if="filteredTables.length > 0" class="tables__list">
-          <li v-for="t in pagedTables" :key="t.id">
+          <!--
+            整行是一个 button（选中态与键盘可达性都靠它），
+            移除按钮**不能嵌在里面**——button 套 button 是非法 HTML，
+            浏览器会把内层挤出去。
+            所以外层是 div.row-wrap，里面放"选择按钮 + 移除按钮"。
+          -->
+          <li v-for="t in pagedTables" :key="t.id" class="row-wrap">
             <button
               type="button"
               class="table-item"
@@ -282,12 +395,32 @@ function tableTitle(t: GuardTable): string {
                 <span class="mono">{{ t.tableName }}</span>
                 <span v-if="t.schemaName" class="faint">· {{ t.schemaName }}</span>
               </span>
+              <!-- 数据源标签只在「全部」视图下显示：已按某个源筛选时它是重复信息 -->
+              <span v-if="datasourceFilter === null && datasourceGroups.length > 1"
+                    class="table-item__ds mono">
+                {{ t.datasourceName ?? `#${t.datasourceId}` }}
+              </span>
               <span class="table-item__foot">
                 <span class="state" :class="t.checkCount > 0 ? 'state-on' : 'state-off'">
                   {{ t.checkCount }} 条检查
                 </span>
                 <span v-if="t.snapshot" class="tag tag-warn">快照表</span>
               </span>
+            </button>
+
+            <!--
+              移除按钮常驻但**很轻**（悬停才明显）：它是破坏性动作，
+              不该与"选中这张表"竞争注意力。
+              aria-label 带上表名——否则读屏软件只会念一串"移除"。
+            -->
+            <button
+              type="button"
+              class="table-item__remove"
+              :aria-label="`移除「${tableTitle(t)}」的接入`"
+              title="移除接入（不会改动业务库里的表）"
+              @click.stop="removeTableEntry(t)"
+            >
+              移除
             </button>
           </li>
         </ul>
@@ -503,11 +636,31 @@ function tableTitle(t: GuardTable): string {
 </template>
 
 <style scoped>
+/*
+ * 两栏比例。
+ *
+ * 之前是 `268px + 1fr`：左栏固定窄，而检查卡片很宽，于是右栏大片留白、
+ * 左侧表名却被截断——两个区域的信息密度严重不匹配。
+ *
+ * 改成 `minmax(260px, 320px) + 1fr`，并在宽屏下**让左栏随内容伸到 320px**：
+ * 表名与数据源标签需要那点宽度，而右栏仍是弹性的。
+ *
+ * 更根本的问题是**两个区域的量级不同**：表是"少数几个、点一下"，
+ * 检查是"十几个、要读内容"。所以左栏不该与右栏平分视觉权重——
+ * 它现在是贴着内容的卡片，而不是占满高度的面板（见 .tables 的 max-height）。
+ */
 .layout {
   display: grid;
-  grid-template-columns: 268px minmax(0, 1fr);
+  grid-template-columns: minmax(260px, 320px) minmax(0, 1fr);
   gap: var(--space-4);
   align-items: start;
+}
+
+/* 中等宽度：左栏收到下限，把空间让给检查卡片 */
+@media (max-width: 1180px) {
+  .layout {
+    grid-template-columns: 260px minmax(0, 1fr);
+  }
 }
 
 @media (max-width: 900px) {
@@ -577,6 +730,9 @@ function tableTitle(t: GuardTable): string {
   box-shadow: var(--shadow-sm);
   overflow: hidden;
   min-width: 0;
+  /* 贴内容高度，不拉满整列：表少的时候一整块空面板很占视觉 */
+  position: sticky;
+  top: var(--space-4);
 }
 
 .tables__head {
@@ -673,6 +829,112 @@ function tableTitle(t: GuardTable): string {
   overflow-y: auto;
 }
 
+/* ── 数据源筛选标签 ── */
+.ds-filter {
+  display: flex;
+  gap: 4px;
+  padding: 0 var(--space-2) var(--space-2);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.ds-filter::-webkit-scrollbar {
+  display: none;
+}
+
+.ds-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  max-width: 200px;
+  padding: 4px 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--ink-soft);
+  font-size: var(--text-xs);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+
+.ds-chip:hover {
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+/* 选中态用近黑实心：与主按钮同一语言，不引入新颜色 */
+.ds-chip--on {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--paper);
+}
+
+.ds-chip__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ds-chip__n {
+  font-size: 0.6875rem;
+  opacity: 0.72;
+}
+
+/* 行容器：相对定位，让移除按钮浮在右上 */
+.row-wrap {
+  position: relative;
+}
+
+/* 移除按钮：常驻但极轻，悬停整行时才明显 */
+.table-item__remove {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  padding: 2px 7px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink-faint);
+  font-size: 0.6875rem;
+  opacity: 0;
+  cursor: pointer;
+  transition:
+    opacity var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out);
+}
+
+.row-wrap:hover .table-item__remove,
+.table-item__remove:focus-visible {
+  opacity: 1;
+}
+
+.table-item__remove:hover {
+  color: var(--danger-ink);
+  border-color: var(--danger-soft);
+  background: var(--danger-soft);
+}
+
+/* 键盘用户不依赖悬停：焦点在行内任何元素上时也显示 */
+.row-wrap:focus-within .table-item__remove {
+  opacity: 1;
+}
+
+/* 表项里的数据源标签：极轻，只在"全部"视图下起定位作用 */
+.table-item__ds {
+  display: block;
+  margin-top: 1px;
+  font-size: 0.6875rem;
+  color: var(--ink-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* 分页是列表的附属：细上边线让它与列表分开，但不抢视线 */
 .tables__pager {
   margin-top: var(--space-2);
@@ -716,6 +978,11 @@ function tableTitle(t: GuardTable): string {
   font-size: var(--text-sm);
   font-weight: 600;
   color: var(--ink);
+  /* 给右上角的移除按钮让位：不避让时长表名会被按钮压住最后几个字 */
+  padding-right: 46px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .table-item__meta {

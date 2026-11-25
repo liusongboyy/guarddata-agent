@@ -178,6 +178,10 @@ export function totalPages(page: Page<unknown>): number {
 export interface GuardTable {
   id: number
   datasourceId: number
+  /** 数据源展示名。数据源被删除时为 null */
+  datasourceName: string | null
+  /** 数据源类型（MYSQL5.7 / Doris / StarRocks / POSTGRESQL / ELASTICSEARCH） */
+  datasourceType: string | null
   schemaName: string | null
   tableName: string
   label: string | null

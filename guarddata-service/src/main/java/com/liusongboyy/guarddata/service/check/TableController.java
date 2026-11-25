@@ -3,6 +3,7 @@ package com.liusongboyy.guarddata.service.check;
 import com.liusongboyy.guarddata.common.core.exception.BusinessException;
 import com.liusongboyy.guarddata.common.core.result.Result;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -32,9 +33,11 @@ import java.util.List;
 public class TableController {
 
     private final TableMapper mapper;
+    private final TableService service;
 
-    public TableController(TableMapper mapper) {
+    public TableController(TableMapper mapper, TableService service) {
         this.mapper = mapper;
+        this.service = service;
     }
 
     /**
@@ -55,5 +58,22 @@ public class TableController {
             throw new BusinessException(40400, "表不存在：id=" + id);
         }
         return Result.success(row);
+    }
+
+    /**
+     * 移除接入。
+     *
+     * <p>移除的是**接入登记**，不是业务库里的表——本产品从不写业务库。
+     *
+     * <p>权限用 {@code guard.admin.tables.delete} 而不是 checks 的码：
+     * 移除接入会让那张表再不被监控，与"改检查"不是同一档动作。
+     *
+     * <p>有检查 / 异常 / 事件时**拒绝而不是级联**，理由见 {@link TableService}。
+     */
+    @DeleteMapping("/{id}")
+    @PreAuthorize("@perm.has('guard.admin.tables.delete')")
+    public Result<Void> remove(@PathVariable long id) {
+        service.remove(id);
+        return Result.success();
     }
 }
