@@ -99,6 +99,23 @@
                 <version>${iam.version}</version>
             </dependency>
 
+            <!--
+              agentscope-java BOM。假设生成（HypothesisSource 的实现）用它。
+
+              **只给 service 模块用**——engine 不带 Spring 也不带 agent 框架，
+              这是 ADR-0002「判定是确定性的」的工程边界：换模型、换框架都不该
+              影响判定逻辑，而判定逻辑全在 engine 里。
+
+              BOM 只有 .pom 没有 .jar，这是 BOM 的正常形态。
+            -->
+            <dependency>
+                <groupId>io.agentscope</groupId>
+                <artifactId>agentscope-bom</artifactId>
+                <version>${agentscope.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+
             <!-- Spring Cloud BOM -->
             <dependency>
                 <groupId>org.springframework.cloud</groupId>

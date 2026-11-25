@@ -30,6 +30,23 @@ public final class HypothesisWriter {
     /** 最多产出几条。再多，人会一条也不看。 */
     public static final int MAX_HYPOTHESES = 3;
 
+    /**
+     * 最近一次模型调用的失败原因。
+     *
+     * <p>用 ThreadLocal 而不是改返回值：{@link Result} 是给界面用的契约，
+     * 塞一个"调试字段"进去会让人以为它是有意义的数据。
+     * 而失败原因只该进日志。
+     *
+     * <p>用完不清——下一次调用会覆盖。留着比清掉好：排查时能读到
+     * "上一次为什么失败"。
+     */
+    private static final ThreadLocal<String> MODEL_ERROR = new ThreadLocal<>();
+
+    /** 取走最近一次模型失败原因；没有时返回 null。 */
+    public static String lastModelError() {
+        return MODEL_ERROR.get();
+    }
+
     private HypothesisWriter() {
     }
 
@@ -99,6 +116,10 @@ public final class HypothesisWriter {
         } catch (RuntimeException e) {
             // 模型调用失败也是降级，不是错误：归因的确定性部分已经算完了，
             // 缺的只是措辞。让整次归因失败等于因为"写得不好"而丢掉结论
+            //
+            // **但不能静默**：降级与"模型真没配"在界面上长得一样，
+            // 而排查方向完全不同（一个查配置，一个查连接/密钥/额度）
+            MODEL_ERROR.set(e.getClass().getSimpleName() + ": " + e.getMessage());
             return new Result(List.of(), List.of(), false,
                     NumberWhitelist.deterministicSummary(findings));
         }

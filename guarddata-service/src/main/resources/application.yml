@@ -46,6 +46,16 @@ guarddata:
       # **没有默认值**：共用默认密钥等于任何人都能解密数据源密码。
       # 生成：openssl rand -base64 32
       secret: ${GUARD_ENGINE_DS_SECRET:}
+  # 写假设用的模型（M4）。
+  #
+  # **密钥没有默认值**：缺失时假设生成降级为确定性文本并标注"模型未配置"，
+  # 而归因的 findings 照常产出——模型只做措辞，不参与任何判定。
+  model:
+    base-url: ${LLM_BASE_URL:https://ark.cn-beijing.volces.com/api/coding/v3}
+    api-key: ${LLM_API_KEY:}
+    model-name: ${LLM_MODEL:deepseek-v4-1-flash-261017}
+    max-tokens: ${LLM_MAX_TOKENS:2048}
+
   # 检查执行的并发与超时。M1 起用到
   check:
     timeout-seconds: ${GUARD_CHECK_TIMEOUT_SECONDS:120}

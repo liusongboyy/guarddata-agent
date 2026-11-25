@@ -342,7 +342,22 @@ public class AttributionService implements com.liusongboyy.guarddata.service.inc
         String prompt = buildHypothesisPrompt(findings, primary, table, check);
 
         var source = hypothesisSource.getIfAvailable();
-        return HypothesisWriter.write(source, findings, ctx, prompt);
+        if (source == null) {
+            // **这条日志很重要**：降级与"模型调了但没产出"在界面上长得一样
+            // （都是 modelUsed=false），而排查方向完全不同——
+            // 一个去查配置，一个去查模型连接
+            log.info("假设生成：未装配模型，走降级");
+        }
+        var r = HypothesisWriter.write(source, findings, ctx, prompt);
+        if (source != null && !r.modelUsed()) {
+            log.warn("假设生成：模型已装配但没有产出可用内容。原因：{}",
+                    HypothesisWriter.lastModelError() == null
+                            ? "模型返回空文本" : HypothesisWriter.lastModelError());
+        }
+        if (r.modelUsed()) {
+            log.info("假设生成完成：{} 条通过，{} 条被拒", r.hypotheses().size(), r.rejected().size());
+        }
+        return r;
     }
 
     /**
