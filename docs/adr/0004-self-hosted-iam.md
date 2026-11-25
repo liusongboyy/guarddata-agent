@@ -1,6 +1,13 @@
 ---
-Status: accepted
+Status: superseded by ADR-0006
 ---
+
+> **已被 [ADR-0006](./0006-reuse-iam-platform.md) 取代（2026-11-25）。**
+>
+> 本文的论证基于"IAM 的代码住在 chatdata-agent 仓库里"这个前提。IAM 已物理拆分成
+> 独立平台 `iam-platform` 之后，那个前提不再成立——本仓库改为依赖它的 `iam-client`。
+>
+> 保留本文是为了记录**当时的判断依据**，以及为什么"自建"在那时是合理的选择。
 
 # 自建 IAM，不复用 chatdata-agent 的部署
 

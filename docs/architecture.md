@@ -17,8 +17,6 @@ guarddata-agent (pom)
 │   ├── guarddata-common-mybatis       MyBatis-Plus 配置、审计字段填充
 │   └── guarddata-common-redis         缓存、分布式锁
 ├── guarddata-gateway          :9080   唯一入口：路由、BFF 会话、令牌中继
-├── guarddata-identity-service :9082   身份服务：用户·组织·角色·功能权限·OAuth 2.1（自建）
-├── guarddata-identity-client          IAM 客户端（内省、角色目录）
 ├── guarddata-engine           核心    检测引擎（无 Spring Web 依赖，可单测）
 ├── guarddata-service          :9081   API 服务：管理台 API、SSE、异常查询
 ├── guarddata-channel          :9083  告警渠道（飞书）
@@ -74,7 +72,7 @@ flowchart TB
     GW["gateway :9080<br/>BFF 会话 · 令牌中继"]
     SVC["<b>service :9081</b><br/>管理台 API · 异常查询 · SSE"]
     CH["channel :9083<br/>验签 · 卡片渲染"]
-    IAM["<b>iam :9082</b><br/>guarddata 自建<br/>用户·角色·功能权限·OAuth 2.1"]
+    IAM["<b>iam :9000</b><br/>iam-platform 独立部署<br/>用户·组织·角色·功能权限·OAuth 2.1"]
 
     subgraph engine["engine 检测引擎（无 Spring 依赖）"]
         direction LR
@@ -451,7 +449,7 @@ java -cp engine.jar com.liusongboyy.guarddata.engine.cli.Calibrate \
 
 | 阶段 | 周期 | 交付 | 出口标准 |
 |---|---|---|---|
-| **M0 骨架** | 1.5 周 | pom 骨架、common、数据源/元数据/执行器、**自建 IAM（用户/角色/功能权限/OAuth 2.1）**、DB schema | 能连 MySQL 列出表与列并落库；能登录、能判功能权限 |
+| **M0 骨架** | 1 周 | pom 骨架、common、数据源/元数据/执行器、**接入 iam-platform（登录 / 内省 / 权限上报）**、DB schema | 能连 MySQL 列出表与列并落库；能登录、能判功能权限 |
 | **M1 检测闭环** | 2 周 | 建议检查推导、五个表级 + 三个字段级指标、MAD 基线、五状态、指标点落库、**维度候选自动识别 + 接入向导第一步** | 手工触发一条检查，得到判定并能在库里看到指标点；接入向导能识别出候选维度并让人确认 |
 | **M2 事件与告警** | 1 周 | 调度器、异常→事件合并、状态机、冷却期、飞书卡片 | 验收 A2 / A6 / A10 / A11 |
 | **M3 指标线 + 归因** | 2 周 | 指标表达式、Adtributor L1/L2、finding + evidence、四状态归因 | 验收 A3 / A4 / A5 |
@@ -503,7 +501,7 @@ M0 ──► M1 ──┬──► M2 ──► M4 ──► M5
 | `SqlDialects` | 方言注册表 | 新增分区裁剪与近似去重能力探测 |
 | `ChannelCard` / `ChannelSender` / `ChannelRenderer` / `ChannelRegistry` | 渠道三件套 | 卡片内容换 |
 | `SubscriptionScheduler` 的 tick 模式 | 30s 轮询 + 截断到分钟 | 为什么不用动态 cron：chatdata 里写得清楚 |
-| `IamIntrospector` / `IamRoleDirectoryClient` | IAM 客户端（自建 IAM 也走同一套 OAuth 2.1 内省协议，这两个类与部署位置无关） | |
+| `IamIntrospector` / `IamRoleDirectoryClient` | **已改为依赖 `iam-platform` 的 `iam-client`**，不再拷贝（见 [ADR-0006](adr/0006-reuse-iam-platform.md)） | |
 | `ModelService` / `ModelPool` / `ModelAccess` | 多模型配置 | 密钥密文、角色白名单、成本记账 |
 | `AskEngineModelFactory` | agentscope 模型装配 | **两个参数不可动**：`nativeStructuredOutput(true)`、`nativeStructuredOutputWithTools(false)` |
 
@@ -550,15 +548,16 @@ M0 ──► M1 ──┬──► M2 ──► M4 ──► M5
 
 ## 10. 已定稿的技术决策
 
-D1 / D2 / D3 已于 2026-11-16 定稿，见 [ADR-0004](./adr/0004-self-hosted-iam.md)、
+D1 / D2 / D3 已于 2026-11-16 定稿（**D3 于 2026-11-25 改判**，见
+[ADR-0006](./adr/0006-reuse-iam-platform.md)），见 [ADR-0004](./adr/0004-self-hosted-iam.md)、
 [ADR-0005](./adr/0005-dimension-suggestion-and-sql-metric-expression.md)。以下是实现时必须遵守的约束。
 
 | # | 决策 | 定稿结论 | 时点 |
 |---|---|---|---|
 | D1 | 维度的来源 | **自动识别候选 + 人工确认**。画像阶段算出每列基数与主键性，自动标记候选维度；人只能从候选里勾选或手动添加，不许留空。M1 向导必须验证这个交互 | 已定稿 |
 | D2 | 指标表达式是否需要轻量 DSL | **MVP 用 SQL 表达式**，jsqlparser 解析 + 只读校验 + 表白名单；**保存时用样本数据试跑并展示结果**。收集到 20 个真实指标后再议 DSL | 已定稿（DSL 部分 M3 后复议） |
-| D3 | 是否复用 chatdata 的 IAM 部署 | **不复用。自建 IAM。** 见 ADR-0004 | 已定稿 |
-| D6 | 是否需要 `guarddata-identity-service` | **需要**，且是 P0——它是自建 IAM 的载体 | 已定稿 |
+| D3 | 是否复用 chatdata 的 IAM 部署 | **复用 iam-platform**（原定自建，已改判）。见 [ADR-0006](adr/0006-reuse-iam-platform.md) | 已定稿 |
+| D6 | 是否需要自带身份服务 | **不需要**——身份复用 iam-platform。原定自建，见 [ADR-0006](adr/0006-reuse-iam-platform.md)（取代 ADR-0004） | 已定稿 |
 | D4 | 异常事件的合并窗口 | 默认 30 分钟内同表异常合并；需要真实数据验证（太窄会碎，太宽会糊） | M5 |
 | D5 | 归因的维度数上限与超时 | 默认 5 维 / 30s；用 Calibrate 的输出调整 | M5 |
 

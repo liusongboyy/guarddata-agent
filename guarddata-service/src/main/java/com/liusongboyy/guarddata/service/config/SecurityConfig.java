@@ -7,7 +7,7 @@ import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.SecurityFilterChain;
-import com.liusongboyy.guarddata.iam.client.IamIntrospector;
+import com.liusongboyy.iam.client.IamIntrospector;
 
 /**
  * 资源服务器的安全配置。

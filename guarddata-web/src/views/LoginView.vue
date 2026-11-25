@@ -1,64 +1,45 @@
 <script setup lang="ts">
 /**
- * 登录页。
+ * 登录入口页：**本应用没有登录表单**。
  *
- * ## 全屏，不套顶栏
+ * ## 为什么删掉表单
  *
- * 未登录的人看到"数据源 / 检查 / 事件"导航会以为自己已经进来了，
- * 点一下又被弹回登录页——那不是"顺便多给点入口"，是误导。
- * 所以 AppShell 在登录路由下不渲染导航（见 AppShell 的 bare 判断）。
+ * 身份归 IAM。留一个本应用的登录框会让人以为有两套账号，而密码只在 IAM 一处——
+ * 那种"看起来能登、实际登不进去"的输入框是最糟的一种界面。
  *
- * ## 密码只在这一个请求里出现
+ * ## 这一页只做一次跳转
  *
- * 表单把账号密码 POST 到网关的 `/bff/login`，网关转给 IAM 校验。
- * 成功后拿到的是 HttpOnly Cookie 里的不透明令牌——**前端读不到它**。
- * 密码不落地：不进 localStorage、不进 URL、不进日志。
+ * 进入即跳网关的 `/bff/login`，网关再 302 到 IAM 的授权端点，
+ * IAM 自己渲染登录页。回来时带着授权码，网关换到令牌放进会话。
+ *
+ * ## 用 replace 而不是 assign
+ *
+ * 这一页是个**空转页**：它没有内容，唯一的作用是触发跳转。
+ * 用 assign 会在历史里留一条记录，用户登录后按"后退"就会回到这里，
+ * 而它又会立刻再跳一次——表现是"后退键失灵，一直弹回登录"。
+ *
+ * ## 为什么保留手动按钮
+ *
+ * 自动跳转被浏览器拦下时（极少见，例如某种隐私扩展），用户还有出路。
+ * 没有它就只能手改地址栏。
  */
-import { computed, onMounted, reactive, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
-import { login } from '../composables/useSession'
+import { onMounted, ref } from 'vue'
+import { loginUrl } from '../composables/useSession'
 
-const route = useRoute()
-const router = useRouter()
-
-const redirect = computed(() =>
-  typeof route.query.redirect === 'string' ? route.query.redirect : '/incidents')
-
-const form = reactive({ username: '', password: '' })
-const busy = ref(false)
-const error = ref('')
-const showPassword = ref(false)
-
-const canSubmit = computed(() =>
-  form.username.trim() !== '' && form.password !== '' && !busy.value)
+const failed = ref(false)
 
 onMounted(() => {
-  // 焦点直接落在账号框：登录页只有一件事可做，不该让人先找
-  document.querySelector<HTMLInputElement>('#login-username')?.focus()
-})
-
-async function submit() {
-  if (!canSubmit.value) return
-  busy.value = true
-  error.value = ''
   try {
-    await login(form.username.trim(), form.password)
-    // 登录成功后回到原页面。用 replace 而不是 push：
-    // 登录页不该留在浏览历史里，否则"后退"会回到一个已经登录的登录页
-    await router.replace(redirect.value)
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : '登录失败'
-    form.password = ''
-    document.querySelector<HTMLInputElement>('#login-password')?.focus()
-  } finally {
-    busy.value = false
+    window.location.replace(loginUrl())
+  } catch {
+    failed.value = true
   }
-}
+})
 </script>
 
 <template>
   <div class="login">
-    <!-- 左侧：品牌与说明 -->
+    <!-- 左侧：品牌与说明。跳转只有一瞬，但被拦时用户看到的是这一屏 -->
     <section class="brand-side">
       <div class="brand">
         <span class="logo" aria-hidden="true">质</span>
@@ -92,64 +73,21 @@ async function submit() {
       </ul>
     </section>
 
-    <!-- 右侧：登录表单 -->
+    <!-- 右侧：跳转态 -->
     <section class="form-side">
-      <form class="card login-card" @submit.prevent="submit">
-        <h2 class="login-card__title">登录</h2>
-        <p class="login-card__desc">使用你的数据质量平台账号。</p>
+      <div class="card login-card">
+        <span class="spinner" aria-hidden="true" />
+        <h2 class="login-card__title">正在跳转登录…</h2>
+        <p class="login-card__desc">账号由「账号中心」统一管理，稍候会自动进入。</p>
 
-        <p v-if="error" class="login-card__error" role="alert">{{ error }}</p>
-
-        <label class="field">
-          <span class="label" for="login-username">账号</span>
-          <input
-            id="login-username"
-            v-model="form.username"
-            class="input"
-            autocomplete="username"
-            autocapitalize="none"
-            spellcheck="false"
-            :disabled="busy"
-            placeholder="用户名"
-          />
-        </label>
-
-        <label class="field">
-          <span class="label" for="login-password">密码</span>
-          <span class="password">
-            <input
-              id="login-password"
-              v-model="form.password"
-              class="input"
-              :type="showPassword ? 'text' : 'password'"
-              autocomplete="current-password"
-              :disabled="busy"
-              placeholder="密码"
-            />
-            <button
-              type="button"
-              class="password__toggle"
-              :aria-label="showPassword ? '隐藏密码' : '显示密码'"
-              :aria-pressed="showPassword"
-              @click="showPassword = !showPassword"
-            >
-              {{ showPassword ? '隐藏' : '显示' }}
-            </button>
-          </span>
-        </label>
-
-        <button
-          class="btn btn-primary login-card__btn"
-          type="submit"
-          :disabled="!canSubmit"
-        >
-          {{ busy ? '登录中…' : '登录' }}
-        </button>
-
-        <p class="login-card__foot">
-          账号由管理员在身份服务里创建。忘记密码请联系管理员重置。
+        <p v-if="failed" class="login-card__error" role="alert">
+          自动跳转失败，请点击下面的按钮。
         </p>
-      </form>
+
+        <a class="btn btn-primary login-card__btn" :href="loginUrl()">前往登录</a>
+
+        <p class="login-card__foot">密码只保存在账号中心一处。</p>
+      </div>
 
       <p class="version mono">guarddata · M4</p>
     </section>
@@ -220,133 +158,109 @@ async function submit() {
 }
 
 .lede {
-  max-width: 42ch;
-  font-size: var(--text-base);
-  line-height: 1.7;
+  max-width: 34ch;
   color: var(--ink-soft);
+  line-height: 1.7;
 }
 
 .points {
-  list-style: none;
-  margin: var(--space-3) 0 0;
-  padding: 0;
   display: grid;
   gap: var(--space-3);
-  max-width: 46ch;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--ink-soft);
+  font-size: var(--text-sm);
 }
 
 .points li {
   display: flex;
   gap: var(--space-3);
   align-items: baseline;
-  font-size: var(--text-sm);
-  line-height: 1.65;
-  color: var(--ink-soft);
 }
 
 .point__num {
-  flex: none;
-  font-size: var(--text-xs);
-  font-weight: 700;
   color: var(--ink-faint);
-  letter-spacing: 0.08em;
+  font-size: var(--text-xs);
 }
 
 /* ── 右侧 ── */
 .form-side {
   display: flex;
   flex-direction: column;
-  align-items: center;
   justify-content: center;
+  align-items: center;
   gap: var(--space-4);
-  padding: var(--space-6) var(--space-5);
+  padding: var(--space-7) clamp(1.5rem, 4vw, 3rem);
 }
 
 .login-card {
-  width: min(364px, 100%);
-  padding: var(--space-6);
   display: flex;
   flex-direction: column;
+  align-items: center;
   gap: var(--space-3);
+  width: min(400px, 100%);
+  padding: var(--space-6) var(--space-5);
+  text-align: center;
+}
+
+.spinner {
+  width: 30px;
+  height: 30px;
+  border: 3px solid var(--accent-soft);
+  border-top-color: var(--ink);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .login-card__title {
   font-family: var(--font-display);
   font-size: var(--text-lg);
-  font-weight: 700;
+  font-weight: 750;
 }
 
 .login-card__desc {
-  font-size: var(--text-sm);
   color: var(--ink-soft);
-  margin-top: calc(-1 * var(--space-2));
-  margin-bottom: var(--space-1);
+  font-size: var(--text-sm);
 }
 
 .login-card__error {
+  width: 100%;
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-sm);
-  background: var(--danger-soft);
-  color: var(--danger-ink);
+  background: var(--off-soft);
+  color: var(--ink);
   font-size: var(--text-sm);
-}
-
-.field {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-}
-
-.label {
-  font-size: var(--text-xs);
-  font-weight: 600;
-  color: var(--ink-soft);
-}
-
-/* 密码框与"显示"按钮叠在一起：按钮定位在右侧内边距上 */
-.password {
-  position: relative;
-  display: block;
-}
-
-.password .input {
-  padding-right: 58px;
-}
-
-.password__toggle {
-  position: absolute;
-  top: 50%;
-  right: 6px;
-  transform: translateY(-50%);
-  padding: 2px 8px;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--ink-faint);
-  font-size: var(--text-xs);
-}
-
-.password__toggle:hover {
-  background: var(--surface-sunk);
-  color: var(--ink-soft);
+  text-align: left;
 }
 
 .login-card__btn {
   width: 100%;
-  padding: 0.7em 1em;
-  font-size: var(--text-base);
-  margin-top: var(--space-1);
+  margin-top: var(--space-2);
+  text-align: center;
+  text-decoration: none;
 }
 
 .login-card__foot {
-  font-size: var(--text-xs);
   color: var(--ink-faint);
-  line-height: 1.6;
+  font-size: var(--text-xs);
 }
 
 .version {
-  font-size: 10px;
-  letter-spacing: 0.12em;
   color: var(--ink-faint);
+  font-size: var(--text-xs);
+}
+
+/* 尊重减少动态偏好 */
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation: none;
+  }
 }
 </style>

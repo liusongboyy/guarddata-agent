@@ -1,2 +1,5 @@
 -- 首次启动时自动执行（guarddata_ask 由 MYSQL_DATABASE 建）
-CREATE DATABASE IF NOT EXISTS guarddata_iam DEFAULT CHARSET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+--
+-- **不建 guarddata_iam**：身份库归 iam-platform，它有独立的建库脚本与
+-- 独立的 MySQL 实例/库名（默认 chatdata_iam）。在这里顺手建一个空库
+-- 会诱使有人往里面写表，然后两边的 schema 慢慢分叉。

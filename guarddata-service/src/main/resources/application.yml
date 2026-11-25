@@ -28,10 +28,19 @@ spring:
   # 而本服务没有 webflux——启动报 BodyInserter 缺失，错因很远
 
 guarddata:
+  # 应用编码。权限码前缀与上报落点都用它。
+  # **必须与 IAM 里登记的应用编码一致**，否则上报会被拒（前缀校验）
+  app-code: ${GUARD_APP_CODE:guard}
+  version: ${GUARD_VERSION:unknown}
   iam:
-    base-url: ${IAM_BASE_URL:http://127.0.0.1:9082}
+    # iam-platform 的地址。身份不归本服务——用户、组织、角色、权限都在那边
+    base-url: ${IAM_BASE_URL:http://127.0.0.1:9000}
     # 内省缓存。角色变更最多延迟这么久生效
     introspect-cache-seconds: 30
+    # 服务客户端：换 client_credentials 令牌来上报权限清单。
+    # 需要 scope iam.permission.report。**不配 secret 就跳过上报**
+    client-id: ${IAM_RESOURCE_ID:guard-resource-server}
+    client-secret: ${IAM_RESOURCE_SECRET:}
   engine:
     datasource:
       # **没有默认值**：共用默认密钥等于任何人都能解密数据源密码。

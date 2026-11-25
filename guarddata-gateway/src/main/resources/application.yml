@@ -1,6 +1,24 @@
 server:
   port: ${GATEWAY_PORT:9080}
 
+  # ── BFF 会话 Cookie ──
+  #
+  # **前缀必须是 `server.reactive.session`，不是 `spring.session`。**
+  # 后者在本项目用的 Boot 版本里不存在对应的元数据，写了会被静默忽略——
+  # 没有任何告警，Cookie 名仍是默认的 `SESSION`。实测踩到过。
+  #
+  # 名字必须避开默认值：Cookie 不区分端口，IAM（9000）与本网关（9080）
+  # 常在同一台机器上，同名会让两边的会话互相覆盖，症状是
+  # "登录成功，但下一个请求又未登录"。
+  reactive:
+    session:
+      timeout: 30m
+      cookie:
+        name: GUARD_SESSION
+        # 浏览器直接同站访问（/app 与其 API 同源），Lax 足够且不阻断深链接
+        same-site: lax
+        http-only: true
+
 spring:
   application:
     name: guarddata-gateway
@@ -12,42 +30,50 @@ spring:
       password: ${REDIS_PASSWORD:}
       timeout: 2s
 
+
   security:
     oauth2:
       client:
         registration:
-          guarddata:
+          iam:
             # BFF 是机密客户端，走授权码 + PKCE
-            provider: guarddata-iam
-            client-id: ${IAM_BFF_ID:guarddata-web-bff}
+            client-id: ${IAM_BFF_ID:guard-web-bff}
             client-secret: ${IAM_BFF_SECRET:}
+            client-authentication-method: client_secret_basic
             authorization-grant-type: authorization_code
-            redirect-uri: ${GATEWAY_BFF_REDIRECT_URI:http://127.0.0.1:9080/bff/callback}
+            # 回调落在网关自己身上（BFF）：令牌只留在网关，浏览器拿不到
+            redirect-uri: ${IAM_BFF_REDIRECT_URI:http://127.0.0.1:9080/bff/callback}
             scope: guard.read,guard.write
         provider:
-          guarddata-iam:
-            # 必须与 IAM 的 issuer 一致，否则发现文档拉不到
-            issuer-uri: ${IAM_ISSUER:http://127.0.0.1:9082}
+          iam:
+            # **不用 issuer-uri**：它要求 IAM 的 discovery 文档可拉取，
+            # 而 IAM 未启动时那个地址会拉不到，Spring 随后把 ClientRegistrationRepository
+            # 建成 null，整个网关起不来。三个端点写字面量则没有启动期依赖
+            authorization-uri: ${IAM_ISSUER:http://127.0.0.1:9000}/oauth2/authorize
+            token-uri: ${IAM_ISSUER:http://127.0.0.1:9000}/oauth2/token
+            user-info-uri: ${IAM_ISSUER:http://127.0.0.1:9000}/iam/principal
+            user-name-attribute: username
 
   cloud:
     gateway:
       server:
         webflux:
           routes:
-            # 浏览器只跟网关对话；service 不对外暴露。
-            # 这样令牌被留在网关（BFF），XSS 拿不到
+            # 账号中心：IAM 的接口、授权服务器端点、验证码、以及它自己的 SPA（/iam/app/**）。
+            # 浏览器只跟网关对话，所以 IAM 的登录页也必须经由网关——
+            # 否则跳过去就是跨端口，Cookie 的域与路径全对不上
+            - id: iam
+              uri: ${IAM_URI:http://127.0.0.1:9000}
+              predicates:
+                - Path=/iam/**,/oauth2/**,/.well-known/**,/login,/captcha/**
+
+            # 数据质量服务：SPA 与业务接口。
+            # TokenRelay 把 BFF 会话里的 access token 注入 Authorization 头，
+            # service 作为资源服务器内省校验它
             - id: guard-service
               uri: ${SERVICE_BASE_URL:http://127.0.0.1:9081}
               predicates:
-                - Path=/api/guard/**
-
-            # 管理台前端。**必须也走网关**：浏览器只跟网关对话，
-            # service 不对外暴露（见 GatewaySecurityConfig 的类注释）。
-            # 前端产物由 service 的 static 目录提供，所以这条路由指向同一个 uri
-            - id: guard-web
-              uri: ${SERVICE_BASE_URL:http://127.0.0.1:9081}
-              predicates:
-                - Path=/app/**,/app
+                - Path=/api/guard/**,/app/**,/app
 
 logging:
   level:

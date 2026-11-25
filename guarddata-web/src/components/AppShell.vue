@@ -12,8 +12,8 @@
  */
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
-import { currentUser, logout } from '../composables/useSession'
-import { NAV_ITEMS } from '../router'
+import { currentIdentity, currentUser, logout } from '../composables/useSession'
+import { visibleNav } from '../router'
 import UserMenu from './UserMenu.vue'
 
 const route = useRoute()
@@ -28,8 +28,20 @@ const activeName = computed(() => {
   return name
 })
 
-const displayName = computed(() => currentUser.value?.name || currentUser.value?.subject || '')
-const account = computed(() => currentUser.value?.subject ?? '')
+const displayName = computed(() =>
+  currentIdentity.value?.displayName || currentUser.value?.name
+  || currentUser.value?.subject || '')
+const account = computed(() =>
+  currentIdentity.value?.username || currentUser.value?.subject || '')
+
+/**
+ * 导航按权限过滤。
+ *
+ * **没有权限的入口不显示**，而不是显示后点了 403。身份还没拿到时
+ * 用空权限集——那会隐藏所有需要权限的入口，正是一登录该看到的样子
+ * （一闪而过，紧接着 refreshIdentity 会把它填上）。
+ */
+const navItems = computed(() => visibleNav(currentIdentity.value?.permissions ?? []))
 </script>
 
 <template>
@@ -45,7 +57,7 @@ const account = computed(() => currentUser.value?.subject ?? '')
 
       <nav class="nav" aria-label="主导航">
         <RouterLink
-          v-for="item in NAV_ITEMS"
+          v-for="item in navItems"
           :key="item.name"
           :to="{ name: item.name }"
           class="nav-item"

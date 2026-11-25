@@ -19,9 +19,7 @@
 
     <modules>
         <module>guarddata-common</module>
-        <module>guarddata-identity-client</module>
         <module>guarddata-engine</module>
-        <module>guarddata-identity-service</module>
         <module>guarddata-gateway</module>
         <module>guarddata-service</module>
     </modules>
@@ -45,6 +43,14 @@
 
         <!-- 测试 -->
         <testcontainers.version>1.21.4</testcontainers.version>
+
+        <!--
+          IAM 接入 SDK 的版本。与 iam-platform 仓库的根 pom 保持一致。
+          **groupId 是独立命名空间**：两个仓库都用 com.liusongboyy.* 发 SNAPSHOT 时，
+          本地仓库里只有一份，后构建的覆盖先构建的，依赖方看到的是
+          「版本没变、行为变了」——这类问题排查起来毫无线索
+        -->
+        <iam.version>0.1.0-SNAPSHOT</iam.version>
 
         <!-- AI -->
         <agentscope.version>2.0.4</agentscope.version>
@@ -77,10 +83,20 @@
                 <artifactId>guarddata-engine</artifactId>
                 <version>${project.version}</version>
             </dependency>
+            <!--
+              IAM 的接入 SDK。**身份不归本仓库**——用户、组织、角色、权限由
+              iam-platform 统一提供，本仓库只依赖它的客户端。
+
+              换掉自建 IAM 的理由：两个系统要共用同一套账号体系，而 IAM 独立成
+              仓库之后，发布节奏不该再被绑在一起。见 docs/adr/0006。
+
+              当前从本地仓库解析（先构建 iam-platform 再构建本仓库）。
+              分发到私有 maven 仓库时只改这一处。
+            -->
             <dependency>
-                <groupId>com.liusongboyy.guarddata</groupId>
-                <artifactId>guarddata-identity-client</artifactId>
-                <version>${project.version}</version>
+                <groupId>com.liusongboyy.iam</groupId>
+                <artifactId>iam-client</artifactId>
+                <version>${iam.version}</version>
             </dependency>
 
             <!-- Spring Cloud BOM -->

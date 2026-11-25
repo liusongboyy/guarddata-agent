@@ -7,8 +7,10 @@
 
 > 判定是确定性的，模型只负责措辞。所以同一份数据、同一套配置，重跑永远是同一个结论。
 
-- Status: **设计与规划阶段**（尚未开始实现）
+- Status: **M1–M3 已完成**（检测闭环、事件告警、指标归因）；M4 假设生成与管理台补齐进行中
 - 技术栈：Java 21 · Spring Boot 4.1 · MyBatis-Plus · Vue 3 · agentscope-java
+- 身份：复用 [iam-platform](https://github.com/liusongboyy/iam-platform)（[ADR-0006](docs/adr/0006-reuse-iam-platform.md)）。
+  构建前需先在该仓库 `mvn install` 一次，本仓库依赖它的 `iam-client`
 
 ---
 
@@ -80,7 +82,7 @@ L4      同期无结构变更；订单明细表行数正常
 | 取舍 | 决定 | 为什么 |
 |---|---|---|
 | 与 chatdata 的关系 | **独立产品，自带建模** | 见 [ADR-0001](docs/adr/0001-independent-product-own-modeling.md) |
-| 身份 | **自建 IAM**，不复用 chatdata 的部署 | 见 [ADR-0004](docs/adr/0004-self-hosted-iam.md) |
+| 身份 | **复用 iam-platform**，不自建 | 见 [ADR-0006](docs/adr/0006-reuse-iam-platform.md) |
 | 判定 vs 归因 | 判定 100% 确定性，归因先确定性下钻再让模型措辞 | 见 [ADR-0002](docs/adr/0002-deterministic-verdict-llm-only-for-narrative.md) |
 | 全量 vs 采样 | **默认采样**，时间列为接入必填 | 见 [ADR-0003](docs/adr/0003-sampling-default-and-time-column-required.md) |
 | 维度从哪来 | 画像自动给候选（基数 2–50、非主键、去重率<50%），人只做取舍 | 见 [ADR-0005](docs/adr/0005-dimension-suggestion-and-sql-metric-expression.md) |
@@ -144,7 +146,7 @@ ML 自动学习正常模式、数据质量健康分。
 
 | 阶段 | 周期 | 出口标准 |
 |---|---|---|
-| M0 骨架 | 1.5 周 | 能连 MySQL 列出表与列并落库；能登录并判功能权限（含自建 IAM） |
+| M0 骨架 | 1 周 | 能连 MySQL 列出表与列并落库；能登录并判功能权限（接入 iam-platform） |
 | M1 检测闭环 | 2 周 | 手工触发检查 → 得到判定 → 指标点落库；接入向导能识别候选维度并让人确认 |
 | M2 事件与告警 | 1 周 | 异常合并成事件、状态机、冷却期、飞书卡片 |
 | M3 指标线 + 归因 | 2 周 | 指标表达式（含保存时试跑）、单维度 Adtributor 输出带 evidence 的 findings |

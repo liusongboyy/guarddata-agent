@@ -242,7 +242,7 @@
 
 | ID | 需求 | 优先级 | 说明 |
 |---|---|---|---|
-| F9.1 | 自建 IAM：用户、组织树、角色、功能权限、OAuth 2.1 不透明令牌 + 内省 | P0 | 见 [ADR-0004](./adr/0004-self-hosted-iam.md)。**不复用 chatdata 的 IAM 部署**。客户端仍用 `IamIntrospector` / `IamRoleDirectoryClient` 形态（与部署位置无关） |
+| F9.1 | 复用 **iam-platform**：用户、组织树、角色、功能权限、OAuth 2.1 不透明令牌 + 内省 | P0 | 见 [ADR-0006](./adr/0006-reuse-iam-platform.md)（取代 ADR-0004）。本仓库依赖 `com.liusongboyy.iam:iam-client`，不自建身份服务 |
 | F9.2 | 功能权限码：`guard.admin.datasources`、`guard.admin.tables`、`guard.admin.checks`、`guard.alert.*` | P0 | 遵循 ADR-0010「IAM 管准入，模块管资源」。用 `guard.*` 前缀，与 `ask.*` 无命名约束关系 |
 | F9.3 | 数据权限：谁能看哪些表的检测结果 | P0 | fail-closed；未授权 = 看不到，不是看到全部 |
 | F9.4 | 检查执行身份：系统任务，但**结果可见性**按 F9.3 | P0 | 与 chatdata「渠道不判权限、ask 统一判」同一原则：判定点只有一个 |
@@ -336,8 +336,8 @@
 |---|---|
 | 代码 | 独立仓库，不共享 maven 模块（避免版本耦合） |
 | 技术栈 | 完全一致：Java 21 / Boot 4.1 / MyBatis-Plus / Vue 3 / agentscope-java / OAuth 2.1 |
-| 可复用的代码 | 以「拷贝 + 改包名」的方式复用基础设施类（`PasswordCipher`、`DatasourceRegistry`、`MetaReader`、`SqlExecutor`、`SqlDialects`、`ChannelSender` 三件套、`ModelService`、`IamIntrospector`、IAM 的 schema 与令牌实现），而不是建立依赖 |
-| IAM | **独立部署，自建**（[ADR-0004](./adr/0004-self-hosted-iam.md)）。独立库 `guarddata_iam`；功能权限码用 `guard.*` 前缀。两个系统各自登录，不做 SSO |
+| 可复用的代码 | 以「拷贝 + 改包名」的方式复用基础设施类（`PasswordCipher`、`DatasourceRegistry`、`MetaReader`、`SqlExecutor`、`SqlDialects`、`ChannelSender` 三件套、`ModelService`），而不是建立依赖 |
+| IAM | **共用 iam-platform**（[ADR-0006](./adr/0006-reuse-iam-platform.md)）。身份不归本仓库；功能权限码用 `guard.*` 前缀，启动时上报给 IAM。一套账号体系服务多个应用 |
 | 语义层 | **各自维护**。已知代价：同一个「订单金额」可能两边口径不同。缓解见 §10 R6 |
 | 数据 | 独立库 `guarddata_ask`（配置/指标/异常）；业务数据仍在数据源指向的库 |
 
@@ -382,7 +382,7 @@
 
 | 阶段 | 内容 | 出口标准 |
 |---|---|---|
-| **M0 骨架**（1.5 周） | 项目骨架、数据源/元数据/执行器（从 chatdata 迁移）、**自建 IAM**（用户/组织/角色/功能权限/OAuth 2.1）、DB schema | 能连上 MySQL 并列出表与列；能登录并判功能权限 |
+| **M0 骨架**（1 周） | 项目骨架、数据源/元数据/执行器（从 chatdata 迁移）、**接入 iam-platform**（登录、内省、权限上报）、DB schema | 能连上 MySQL 并列出表与列；能登录并判功能权限 |
 | **M1 表/字段线**（2 周） | 建议检查推导、行数/空值率/唯一值数/延迟/结构变更、MAD 基线、五种状态、**维度候选识别 + 接入向导** | 验收 A1、A7、A8 通过；接入向导能识别候选维度并让人确认 |
 | **M2 事件与告警**（1 周） | 异常→事件合并、状态机、冷却期、飞书卡片 | 验收 A2、A6、A10、A11 通过 |
 | **M3 指标线 + 归因 L1/L2**（2 周） | 指标表达式（含保存时试跑）、Adtributor 单维度归因、finding + evidence | 验收 A3、A4、A5 通过 |
@@ -390,4 +390,5 @@
 | **M5 灰度**（2 周） | 接入 3–5 张真实表，`OBSERVING` 模式只记录 | 误报率数据出来；据其调阈值 |
 
 总计约 10–11 周。M0/M1 是纯工程，风险低；M3 的归因是唯一需要仔细设计的部分；M5 必须留足，因为**阈值只能在真实数据上定**。
-`guarddata-identity-service` 自建使 M0 增加 0.5 周（[ADR-0004](./adr/0004-self-hosted-iam.md)）。
+复用 iam-platform 使 M0 比原计划少 0.5 周（原先要自建身份服务，见 [ADR-0006](./adr/0006-reuse-iam-platform.md)）。
+代价是部署多一个组件，以及上线前要在 IAM 登记应用与客户端 scope。

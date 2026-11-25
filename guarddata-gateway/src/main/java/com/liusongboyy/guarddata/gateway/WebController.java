@@ -1,75 +1,109 @@
 package com.liusongboyy.guarddata.gateway;
 
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.security.core.annotation.AuthenticationPrincipal;
-import org.springframework.security.oauth2.core.oidc.user.OidcUser;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.oauth2.client.OAuth2AuthorizedClient;
+import org.springframework.security.oauth2.client.web.server.ServerOAuth2AuthorizedClientRepository;
+import org.springframework.security.oauth2.core.user.OAuth2User;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * 会话状态。
+ * BFF 的三个端点：登录入口、当前主体、令牌就绪状态。
  *
- * <h2>`/bff/me` 为什么不转发到 service</h2>
+ * <h2>{@code /bff/me} 为什么不转发到 service</h2>
  *
  * <p>它回答的是"这个浏览器的会话还活着吗"，答案在网关。
  * 转发到 service 会得到永远 401（service 不看 Cookie），
  * 而前端据此会以为用户没登录。
  *
- * <h2>两种会话来源</h2>
+ * <h2>令牌不回显</h2>
  *
- * <p>与 {@link TokenRelayFilter} 一致：dev 的 HttpOnly Cookie，
- * 或 OAuth2 授权客户端。前端只关心「登录了没有」，不关心是哪种。
+ * <p>只报"有没有、什么时候到期"，排查"为什么 401"时这两条够用，
+ * 而令牌本身不该出现在响应或日志里。
+ *
+ * <h2>角色与权限谁说了算</h2>
+ *
+ * <p>这里回显的是<b>登录那一刻</b>抓到的属性。要判断"界面该显示哪些按钮"，
+ * 前端该问 service 的 {@code /api/guard/me}——它读的是令牌内省结果
+ * （30 秒缓存），与 {@code @PreAuthorize} 同源。
+ *
+ * <p>用这里的属性去判权限，会出现"管理员改完权限、用户不重新登录就看不到变化"，
+ * 而点旧按钮又 403。
  */
 @RestController
 public class WebController {
 
-    /**
-     * @return 未登录时 401 **JSON**（不抛异常，让前端能正常处理）
-     */
-    @GetMapping("/bff/me")
-    public Mono<ResponseEntity<Map<String, Object>>> me(
-            @AuthenticationPrincipal OidcUser user,
-            ServerWebExchange exchange) {
-        // dev 一键登录：有令牌 Cookie 就算已登录。
-        // **不校验令牌内容**——它的有效性由下游 service 判（内省），
-        // 这里只回答"这个浏览器有没有带令牌"
-        var tokenCookie = exchange.getRequest().getCookies()
-                .getFirst(DevLoginController.TOKEN_COOKIE);
-        if (tokenCookie != null && tokenCookie.getValue() != null
-                && !tokenCookie.getValue().isBlank()) {
-            // 用户名来自登录时写入的非 HttpOnly Cookie（见 LoginController 的说明）。
-            // 取不到时退回 "已登录"——宁可显示得含糊，也不要让会话状态查询失败
-            Map<String, Object> body = new LinkedHashMap<>();
-            body.put("authenticated", true);
-            var nameCookie = exchange.getRequest().getCookies().getFirst("GUARD_USERNAME");
-            String username = "";
-            if (nameCookie != null && nameCookie.getValue() != null) {
-                try {
-                    username = java.net.URLDecoder.decode(nameCookie.getValue(),
-                            java.nio.charset.StandardCharsets.UTF_8);
-                } catch (RuntimeException ignored) {
-                    // Cookie 被改坏时当作没取到
-                }
-            }
-            body.put("subject", username);
-            body.put("name", username.isBlank() ? "已登录" : username);
-            return Mono.just(ResponseEntity.ok(body));
-        }
+    private final ServerOAuth2AuthorizedClientRepository authorizedClients;
 
-        if (user == null) {
+    public WebController(ServerOAuth2AuthorizedClientRepository authorizedClients) {
+        this.authorizedClients = authorizedClients;
+    }
+
+    /** 登录入口：交给 Spring Security 的授权码流程（带 PKCE）。 */
+    @GetMapping("/bff/login")
+    public Mono<Void> login(ServerWebExchange exchange) {
+        exchange.getResponse().setStatusCode(HttpStatus.FOUND);
+        exchange.getResponse().getHeaders()
+                .setLocation(java.net.URI.create("/oauth2/authorization/" + GatewaySecurityConfig.CLIENT_REGISTRATION_ID));
+        return exchange.getResponse().setComplete();
+    }
+
+    @GetMapping("/bff/me")
+    public Mono<ResponseEntity<Map<String, Object>>> me(Authentication authentication,
+                                                       ServerWebExchange exchange) {
+        if (authentication == null || !(authentication.getPrincipal() instanceof OAuth2User user)) {
+            // 401 **JSON**而不是异常：前端靠这个 JSON 判断该显示登录页
             return Mono.just(ResponseEntity.status(401)
                     .body(Map.of("authenticated", false)));
         }
+
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("authenticated", true);
-        body.put("subject", user.getSubject() == null ? "" : user.getSubject());
-        body.put("name", user.getClaimAsString("name") == null
-                ? user.getSubject() : user.getClaimAsString("name"));
-        return Mono.just(ResponseEntity.ok(body));
+        body.put("subject", user.getName());
+        body.put("name", displayName(user));
+
+        // 走官方仓库接口取令牌，**不自己拼会话 key**。
+        // 曾经按 OAuth2AuthorizedClient.class.getName() 扫会话属性，而实际
+        // 存储键是 WebSessionServerOAuth2AuthorizedClientRepository 的类名，
+        // 于是永远找不到——表现是"已登录但 tokenReady=false"，
+        // 之后所有 /api/** 都是 401，看起来像令牌过期或权限配置错误
+        return authorizedClients
+                .loadAuthorizedClient(GatewaySecurityConfig.CLIENT_REGISTRATION_ID,
+                        authentication, exchange)
+                // 就绪时补上到期时间与 scope；未就绪时 map 不执行，
+                // 下面的 defaultIfEmpty 补一个 tokenReady=false
+                .map(client -> {
+                    Instant expiresAt = client.getAccessToken().getExpiresAt();
+                    Map<String, Object> ready = new LinkedHashMap<>(body);
+                    ready.put("tokenReady", true);
+                    ready.put("expiresAt", expiresAt == null ? null : expiresAt.toString());
+                    ready.put("scopes", client.getAccessToken().getScopes());
+                    return ResponseEntity.ok(ready);
+                })
+                // **不能写 body.put(...) 再返回同一个 body**：defaultIfEmpty 的参数
+                // 是装配期求值的，那样无论令牌在不在都会改到 body
+                .defaultIfEmpty(ResponseEntity.ok(tokenNotReady(body)));
+    }
+
+    private static Map<String, Object> tokenNotReady(Map<String, Object> body) {
+        Map<String, Object> out = new LinkedHashMap<>(body);
+        out.put("tokenReady", false);
+        return out;
+    }
+
+    private static String displayName(OAuth2User user) {
+        Object v = user.getAttributes().get("displayName");
+        if (v != null && !String.valueOf(v).isBlank()) {
+            return String.valueOf(v);
+        }
+        return user.getName();
     }
 }

@@ -1,7 +1,5 @@
 package com.liusongboyy.guarddata.gateway;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
 import org.springframework.cloud.gateway.filter.GlobalFilter;
 import org.springframework.core.Ordered;
@@ -26,42 +24,33 @@ import java.util.List;
  * <p>缺了它的症状很有欺骗性：网关 200、路由正常、请求确实到了 service，
  * 但每个 API 都是 401。而 401 看起来像"没登录"，让人去查会话配置。
  *
- * <h2>两种令牌来源</h2>
+ * <h2>为什么不用 yml 里的 {@code - TokenRelay=}</h2>
  *
- * <ol>
- *   <li><b>dev 一键登录</b>：{@code DevLoginController} 把令牌放进会话属性。
- *       仅 dev profile 下存在</li>
- *   <li><b>OAuth2 授权码</b>：令牌在 {@link OAuth2AuthorizedClient} 里，
- *       由 Spring Security 管理（含过期与刷新）</li>
- * </ol>
+ * <p>内置的 TokenRelay 有自己的过期处理与失败策略，而这里要的是最小行为：
+ * 会话里有令牌就注入，没有就放行让下游返回 401。
  *
- * <h2>为什么不用 DefaultReactiveOAuth2AuthorizedClientManager</h2>
+ * <p>**也不能用 {@code DefaultReactiveOAuth2AuthorizedClientManager} 做自动刷新**：
+ * 它需要完整的 {@code ClientRegistrationRepository}，而那个仓库在 IAM 不可达时
+ * 可能建不出来，整个网关跟着起不来。这里的取舍是"令牌过期后重新登录"，
+ * 换来的是"网关不因 IAM 暂时不可用而无法启动"。
  *
- * <p>它能在令牌过期时自动刷新，但构造它需要 {@code ClientRegistrationRepository}——
- * 而这个仓库只在配了完整的 {@code spring.security.oauth2.client.provider}
- * 时才存在。BFF 的 isser 发现地址在 IAM 未启动时会拉不到，
- * 于是仓库为 null，管理器构造直接抛异常，**整个网关起不来**。
+ * <h2>已带令牌的请求原样透传</h2>
  *
- * <p>所以这里直接读会话里的 authorized client。代价是令牌过期后
- * 需要重新登录（而不是自动刷新），而收益是**网关不因 IAM 暂时不可用而无法启动**。
- * 对 M4 的端到端演示，这个取舍是对的；真正要自动刷新时应显式配置
- * {@code ClientRegistrationRepository} 后再注入管理器。
+ * <p>脚本化验证与 CI 直接带 Bearer 打网关，那条路不该被改写。
  */
 @Component
 public class TokenRelayFilter implements GlobalFilter, Ordered {
 
-    private static final Logger log = LoggerFactory.getLogger(TokenRelayFilter.class);
     private static final String AUTH_HEADER = "Authorization";
 
-    private final ServerOAuth2AuthorizedClientRepository authorizedClientRepository;
+    private final ServerOAuth2AuthorizedClientRepository authorizedClients;
 
-    public TokenRelayFilter(ServerOAuth2AuthorizedClientRepository authorizedClientRepository) {
-        this.authorizedClientRepository = authorizedClientRepository;
+    public TokenRelayFilter(ServerOAuth2AuthorizedClientRepository authorizedClients) {
+        this.authorizedClients = authorizedClients;
     }
 
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
-        // 已带令牌的请求（脚本化验证、CI）：原样透传
         String incoming = exchange.getRequest().getHeaders().getFirst(AUTH_HEADER);
         if (incoming != null && !incoming.isBlank()) {
             return chain.filter(exchange);
@@ -71,20 +60,14 @@ public class TokenRelayFilter implements GlobalFilter, Ordered {
             return chain.filter(exchange);
         }
 
-        // dev 登录把令牌放在 HttpOnly Cookie 里（见 DevLoginController）。
-        // 它优先于 OAuth2 会话：dev 环境里没有走授权码流程
-        var cookie = exchange.getRequest().getCookies()
-                .getFirst(DevLoginController.TOKEN_COOKIE);
-        if (cookie != null && cookie.getValue() != null && !cookie.getValue().isBlank()) {
-            return chain.filter(withBearer(exchange, cookie.getValue()));
-        }
-
         return ReactiveSecurityContextHolder.getContext()
                 .flatMap(ctx -> {
                     if (!(ctx.getAuthentication() instanceof OAuth2AuthenticationToken token)) {
+                        // 未登录：放行，让下游按自己的规则返回 401。
+                        // 在这里提前拒绝会让"静态资源"也被拦下
                         return chain.filter(exchange);
                     }
-                    return authorizedClientRepository
+                    return authorizedClients
                             .loadAuthorizedClient(
                                     token.getAuthorizedClientRegistrationId(),
                                     ctx.getAuthentication(), exchange)

@@ -15,9 +15,14 @@
     <description>API 服务：管理台 API、数据源与元数据、检查查询</description>
 
     <dependencies>
+        <!--
+          IAM 接入 SDK（iam-platform 的 iam-client）。
+          **只依赖它的公开 API**：内省、权限上报。身份服务本身在另一个仓库，
+          这样 IAM 改内部结构不必让本仓库重新编译
+        -->
         <dependency>
-            <groupId>com.liusongboyy.guarddata</groupId>
-            <artifactId>guarddata-identity-client</artifactId>
+            <groupId>com.liusongboyy.iam</groupId>
+            <artifactId>iam-client</artifactId>
         </dependency>
         <dependency>
             <groupId>com.liusongboyy.guarddata</groupId>
