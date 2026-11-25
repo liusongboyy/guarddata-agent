@@ -12,6 +12,7 @@ import {
   createDatasource,
   deleteDatasource,
   listDatasources,
+  listTables,
   testConnection,
   updateDatasource,
 } from '../api/guard'
@@ -169,16 +170,49 @@ async function save() {
   }
 }
 
+/**
+ * 删除数据源。
+ *
+ * 后端有依赖保护（下面还有接入表时拒绝删除），但那是一道**兜底**：
+ * 让人先点「确定」再收到「不能删」，等于白问一次。
+ *
+ * 所以这里先查一次依赖——有表就直接把原因说清楚，连确认框都不弹。
+ * 查询失败时照常往下走，让后端去判（宁可多一次往返，也不要因为
+ * 前端查不到就把删除按钮变成摆设）。
+ */
 async function remove(d: Datasource) {
-  if (!window.confirm(`删除数据源「${d.name}」？`)) return
   busy.value = true
   notice.value = ''
   try {
+    // 先查依赖：有接入表就直接说清原因，连确认框都不弹。
+    // 让人先点「确定」再收到「不能删」，等于白问一次。
+    try {
+      const tables = await listTables(d.id)
+      if (tables.length > 0) {
+        notice.value = `「${d.name}」下还有 ${tables.length} 张已接入的表`
+          + `（${tables.slice(0, 3).map((t) => t.label || t.tableName).join('、')}`
+          + `${tables.length > 3 ? ' 等' : ''}），请先到「检查」页移除它们再删除数据源。`
+        return
+      }
+    } catch {
+      // 依赖查询失败不阻断：让后端判，它的保护更权威
+    }
+
+    if (!window.confirm(
+      `删除数据源「${d.name}」？\n\n`
+      + '只删除连接配置，不会改动被监控的数据库。')) {
+      return
+    }
+
     await deleteDatasource(d.id)
     await load()
   } catch (e) {
     notice.value = errorMessage(e)
   } finally {
+    // **必须放在最外层的 finally。**
+    // 上面两条 return（有依赖 / 用户取消）都会跳过中间的 finally，
+    // 漏掉就会让 busy 永久为 true——那会让整张表的所有操作按钮
+    // 一直处于禁用态，看起来像"页面卡死了"。
     busy.value = false
   }
 }
