@@ -7,7 +7,7 @@
  * 列表里没有密码字段（后端 DTO 里就没有），只有「已配置」。
  * 编辑时密码留空 = 不改，与后端的三态语义对齐。
  */
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import {
   createDatasource,
   deleteDatasource,
@@ -19,6 +19,7 @@ import { errorMessage } from '../api/http'
 import type { ConnectionTestResult, Datasource, DatasourceSaveRequest } from '../api/types'
 import AsyncBlock from '../components/AsyncBlock.vue'
 import DataTable from '../components/DataTable.vue'
+import Pagination from '../components/Pagination.vue'
 
 const allDatasources = ref<Datasource[]>([])
 const loading = ref(true)
@@ -36,6 +37,23 @@ const datasources = computed<Datasource[]>(() => {
     || (d.username ?? '').toLowerCase().includes(q),
   )
 })
+
+// ── 分页 ──
+//
+// 前端分页而不是服务端：数据源是配置项，数量在几十个的量级，
+// 一次全量取回再做切片比每次翻页往返一次快得多，也简单得多。
+// 后端目前也没有分页接口（{@code listDatasources} 返回全量数组）。
+const page = ref(1)
+const PAGE_SIZE = 10
+
+const pagedDatasources = computed<Datasource[]>(() => {
+  const start = (page.value - 1) * PAGE_SIZE
+  return datasources.value.slice(start, start + PAGE_SIZE)
+})
+
+// 搜索变化回第一页：留在第 3 页而结果只有 1 页时会显示空白
+watch(query, () => { page.value = 1 })
+
 
 const editing = ref<number | null>(null)  // null = 新建
 const showForm = ref(false)
@@ -308,7 +326,10 @@ async function remove(d: Datasource) {
             @click="query = ''"
           >×</button>
         </label>
-        <span class="count">共 {{ allDatasources.length }} 个</span>
+        <span class="count">
+          {{ query && datasources.length !== allDatasources.length
+            ? `${datasources.length} / ${allDatasources.length}` : allDatasources.length }} 个
+        </span>
       </div>
 
       <DataTable>
@@ -323,7 +344,7 @@ async function remove(d: Datasource) {
         </tr>
       </template>
       <template #body>
-        <tr v-for="d in datasources" :key="d.id">
+        <tr v-for="d in pagedDatasources" :key="d.id">
           <td class="name">{{ d.name }}</td>
           <td><code>{{ d.dbType }}</code></td>
           <td class="conn">
@@ -345,6 +366,21 @@ async function remove(d: Datasource) {
         </tr>
       </template>
       </DataTable>
+
+      <!--
+        分页放在卡片底部、表格之下。
+        与检查页的表清单同一做法：超过一页才出现，且带细上边线
+        让它看起来是表格的附属，而不是一个独立控件。
+      -->
+      <div v-if="datasources.length > PAGE_SIZE" class="card-foot">
+        <Pagination
+          :page="page"
+          :size="PAGE_SIZE"
+          :total="datasources.length"
+          :disabled="loading"
+          @update:page="(p) => (page = p)"
+        />
+      </div>
     </section>
 
     <div v-else-if="!loading && allDatasources.length > 0" class="empty">
@@ -594,6 +630,12 @@ td .act {
   font-size: var(--text-xs);
   color: var(--ink-faint);
   font-variant-numeric: tabular-nums;
+}
+
+/* 分页区：细上边线让它与表格分开，但不抢视线 */
+.card-foot {
+  padding: var(--space-2) var(--space-4) var(--space-3);
+  border-top: 1px solid var(--line);
 }
 
 .empty__link {
