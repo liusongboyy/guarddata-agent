@@ -67,15 +67,15 @@ const hasEvidence = computed(() =>
   border: 1px solid var(--line);
   border-left: 2px solid var(--line-strong);
   border-radius: var(--radius);
-  padding: var(--sp-3);
+  padding: var(--space-3);
   background: var(--surface);
 }
 
 .finding__head {
   display: flex;
   align-items: baseline;
-  gap: var(--sp-2);
-  margin-bottom: var(--sp-1);
+  gap: var(--space-2);
+  margin-bottom: var(--space-1);
 }
 
 .finding__layer {
@@ -101,7 +101,7 @@ const hasEvidence = computed(() =>
 }
 
 .finding__toggle {
-  margin-top: var(--sp-2);
+  margin-top: var(--space-2);
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -118,7 +118,7 @@ const hasEvidence = computed(() =>
 
 .finding__caret {
   display: inline-block;
-  transition: transform var(--dur-fast) var(--ease);
+  transition: transform var(--duration-fast) var(--ease-out);
   font-size: 10px;
 }
 
@@ -129,9 +129,9 @@ const hasEvidence = computed(() =>
 .evidence {
   display: grid;
   grid-template-columns: max-content 1fr;
-  gap: 2px var(--sp-3);
-  margin: var(--sp-2) 0 0;
-  padding: var(--sp-2) var(--sp-3);
+  gap: 2px var(--space-3);
+  margin: var(--space-2) 0 0;
+  padding: var(--space-2) var(--space-3);
   background: var(--surface-sunk);
   border-radius: var(--radius-sm);
   font-size: var(--text-sm);
@@ -149,8 +149,8 @@ const hasEvidence = computed(() =>
 .finding__source {
   display: flex;
   align-items: baseline;
-  gap: var(--sp-2);
-  margin-top: var(--sp-2);
+  gap: var(--space-2);
+  margin-top: var(--space-2);
   font-size: var(--text-xs);
   color: var(--ink-faint);
 }

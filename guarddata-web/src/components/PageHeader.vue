@@ -22,9 +22,9 @@ defineProps<{
 .page-head {
   display: flex;
   align-items: flex-start;
-  gap: var(--sp-4);
-  margin-bottom: var(--sp-5);
-  padding-bottom: var(--sp-4);
+  gap: var(--space-4);
+  margin-bottom: var(--space-5);
+  padding-bottom: var(--space-4);
   border-bottom: 1px solid var(--line);
 }
 
@@ -34,7 +34,7 @@ defineProps<{
 }
 
 .page-head__desc {
-  margin-top: var(--sp-1);
+  margin-top: var(--space-1);
   color: var(--ink-soft);
   font-size: var(--text-sm);
   max-width: 68ch; /* 长说明不铺满整行—— readability 上限 */
@@ -43,7 +43,7 @@ defineProps<{
 .page-head__actions {
   display: flex;
   align-items: center;
-  gap: var(--sp-2);
+  gap: var(--space-2);
   flex-shrink: 0;
 }
 </style>

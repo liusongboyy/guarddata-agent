@@ -103,11 +103,17 @@ public interface IncidentMapper {
     int insertIncident(Map<String, Object> params);
 
     @Select("""
-            SELECT id, table_id AS tableId, severity, status, from_ts AS fromTs, to_ts AS toTs,
-                   anomaly_count AS anomalyCount, title, ignore_reason AS ignoreReason,
-                   last_pushed_at AS lastPushedAt, acknowledged_at AS acknowledgedAt,
-                   resolved_at AS resolvedAt
-            FROM gd_incident WHERE id = #{id}
+            SELECT i.id, i.table_id AS tableId,
+                   COALESCE(t.label, t.table_name) AS tableName,
+                   i.severity, i.status, i.from_ts AS fromTs, i.to_ts AS toTs,
+                   i.anomaly_count AS anomalyCount, i.title, i.ignore_reason AS ignoreReason,
+                   i.last_pushed_at AS lastPushedAt, i.acknowledged_at AS acknowledgedAt,
+                   i.resolved_at AS resolvedAt
+            FROM gd_incident i
+            -- LEFT 而不是 INNER：表被移除接入后，历史事件仍要能看。
+            -- 用 INNER 会让那些事件从列表里消失，看起来像"事件没了"
+            LEFT JOIN gd_table t ON t.id = i.table_id
+            WHERE i.id = #{id}
             """)
     IncidentRow selectIncident(@Param("id") long id);
 
@@ -119,16 +125,19 @@ public interface IncidentMapper {
      * 悄悄往里塞新异常会让人以为自己看到的是最初那个问题。
      */
     @Select("""
-            SELECT id, table_id AS tableId, severity, status, from_ts AS fromTs, to_ts AS toTs,
-                   anomaly_count AS anomalyCount, title, ignore_reason AS ignoreReason,
-                   last_pushed_at AS lastPushedAt, acknowledged_at AS acknowledgedAt,
-                   resolved_at AS resolvedAt
-            FROM gd_incident
-            WHERE table_id = #{tableId}
-              AND status = 'OPEN'
-              AND to_ts >= #{fromTs}
-              AND from_ts <= #{toTs}
-            ORDER BY to_ts DESC
+            SELECT i.id, i.table_id AS tableId,
+                   COALESCE(t.label, t.table_name) AS tableName,
+                   i.severity, i.status, i.from_ts AS fromTs, i.to_ts AS toTs,
+                   i.anomaly_count AS anomalyCount, i.title, i.ignore_reason AS ignoreReason,
+                   i.last_pushed_at AS lastPushedAt, i.acknowledged_at AS acknowledgedAt,
+                   i.resolved_at AS resolvedAt
+            FROM gd_incident i
+            LEFT JOIN gd_table t ON t.id = i.table_id
+            WHERE i.table_id = #{tableId}
+              AND i.status = 'OPEN'
+              AND i.to_ts >= #{fromTs}
+              AND i.from_ts <= #{toTs}
+            ORDER BY i.to_ts DESC
             LIMIT 1
             """)
     IncidentRow findMergeableIncident(@Param("tableId") long tableId,
@@ -175,13 +184,17 @@ public interface IncidentMapper {
      * 顺序不稳定**——用户翻页时会看到重复或漏掉的行。
      */
     @Select("""
-            SELECT id, table_id AS tableId, severity, status, from_ts AS fromTs, to_ts AS toTs,
-                   anomaly_count AS anomalyCount, title, ignore_reason AS ignoreReason,
-                   last_pushed_at AS lastPushedAt, acknowledged_at AS acknowledgedAt,
-                   resolved_at AS resolvedAt
-            FROM gd_incident
-            WHERE (#{status} IS NULL OR status = #{status})
-            ORDER BY from_ts DESC, id DESC
+            SELECT i.id, i.table_id AS tableId,
+                   COALESCE(t.label, t.table_name) AS tableName,
+                   i.severity, i.status, i.from_ts AS fromTs, i.to_ts AS toTs,
+                   i.anomaly_count AS anomalyCount, i.title, i.ignore_reason AS ignoreReason,
+                   i.last_pushed_at AS lastPushedAt, i.acknowledged_at AS acknowledgedAt,
+                   i.resolved_at AS resolvedAt
+            FROM gd_incident i
+            -- 表名是处置起点。一次 JOIN 换掉前端的 N+1 次查询
+            LEFT JOIN gd_table t ON t.id = i.table_id
+            WHERE (#{status} IS NULL OR i.status = #{status})
+            ORDER BY i.from_ts DESC, i.id DESC
             LIMIT #{limit} OFFSET #{offset}
             """)
     List<IncidentRow> selectIncidents(@Param("status") String status,

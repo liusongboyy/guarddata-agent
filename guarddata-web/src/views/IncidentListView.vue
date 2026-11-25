@@ -123,17 +123,19 @@ function durationText(i: Incident): string {
 }
 
 /**
- * 从标题里拆出「表名」与「问题」。
+ * 从事件里拆出「表名」与「问题」两段。
  *
- * 后端标题形如 `高优先级：2 项指标异常`，**不含表名**——而两张表同时异常时
- * 这个标题无法区分。表名在 {@code tableId} 里，这里先显示 id；
- * 等事件列表带上表名之后换成名字（见下方 TODO）。
+ * 后端标题形如 `高优先级：2 项指标异常`，**不含表名**——
+ * 而两张表同时异常时这个标题无法区分。表名由后端 JOIN 带回来。
+ *
+ * 标题里的「高优先级：」前缀对处置没有信息量（严重度已由竖条与徽标表达），
+ * 去掉它，让后面的部分成为主体。
  */
 function titleParts(i: Incident): { table: string; issue: string } {
-  // 标题里的「高优先级：」「中优先级：」前缀对处置没有信息量，
-  // 严重度已经由左竖条与徽标表达。去掉它，让后面的部分成为主体
   const issue = i.title.replace(/^[^：]*：/, '')
-  return { table: `表 #${i.tableId}`, issue }
+  // 表被移除接入后 tableName 为 null：说清是"表已移除"而不是留空，
+  // 否则那一行看起来像渲染坏了
+  return { table: i.tableName ?? `表 #${i.tableId}（已移除）`, issue }
 }
 
 function open(id: number) {

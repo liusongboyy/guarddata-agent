@@ -298,8 +298,8 @@ async function remove(d: Datasource) {
 
 <style scoped>
 .notice {
-  padding: var(--sp-2) var(--sp-3);
-  margin-bottom: var(--sp-3);
+  padding: var(--space-2) var(--space-3);
+  margin-bottom: var(--space-3);
   background: var(--accent-soft);
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
@@ -310,19 +310,19 @@ async function remove(d: Datasource) {
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-lg);
   background: var(--surface);
-  padding: var(--sp-4);
-  margin-bottom: var(--sp-4);
+  padding: var(--space-4);
+  margin-bottom: var(--space-4);
 }
 
 .form__title {
-  font-size: var(--text-md);
-  margin-bottom: var(--sp-3);
+  font-size: var(--text-base);
+  margin-bottom: var(--space-3);
 }
 
 .form__grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--sp-3);
+  gap: var(--space-3);
 }
 
 @media (max-width: 720px) {
@@ -345,7 +345,7 @@ async function remove(d: Datasource) {
 .field--inline {
   flex-direction: row;
   align-items: center;
-  gap: var(--sp-2);
+  gap: var(--space-2);
 }
 
 .field__label {
@@ -380,24 +380,24 @@ async function remove(d: Datasource) {
 }
 
 .test {
-  margin-top: var(--sp-3);
-  padding: var(--sp-2) var(--sp-3);
+  margin-top: var(--space-3);
+  padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-sm);
   font-size: var(--text-sm);
   display: flex;
-  gap: var(--sp-3);
+  gap: var(--space-3);
   align-items: baseline;
 }
 
 .test--ok {
   background: var(--pass-soft);
-  border: 1px solid var(--pass-line);
+  border: 1px solid var(--line-strong);
   color: var(--pass);
 }
 
 .test--bad {
   background: var(--fail-soft);
-  border: 1px solid var(--fail-line);
+  border: 1px solid var(--line-strong);
   color: var(--fail);
 }
 
@@ -407,9 +407,9 @@ async function remove(d: Datasource) {
 }
 
 .form__actions {
-  margin-top: var(--sp-4);
+  margin-top: var(--space-4);
   display: flex;
-  gap: var(--sp-2);
+  gap: var(--space-2);
 }
 
 .name {

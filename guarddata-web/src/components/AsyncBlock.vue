@@ -33,13 +33,13 @@ defineEmits<{ retry: [] }>()
 
 <style scoped>
 .state {
-  padding: var(--sp-6);
+  padding: var(--space-6);
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   background: var(--surface);
   display: flex;
   align-items: center;
-  gap: var(--sp-3);
+  gap: var(--space-3);
   font-size: var(--text-sm);
 }
 
@@ -48,12 +48,12 @@ defineEmits<{ retry: [] }>()
 }
 
 .state--error {
-  border-color: var(--fail-line);
+  border-color: var(--line-strong);
   background: var(--fail-soft);
   color: var(--fail);
   flex-direction: column;
   align-items: flex-start;
-  gap: var(--sp-2);
+  gap: var(--space-2);
 }
 
 .state__msg {

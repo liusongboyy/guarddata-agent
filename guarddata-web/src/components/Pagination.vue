@@ -108,8 +108,8 @@ function go(p: number) {
 .pager {
   display: flex;
   align-items: center;
-  gap: var(--sp-2);
-  margin-top: var(--sp-3);
+  gap: var(--space-2);
+  margin-top: var(--space-3);
   font-size: var(--text-sm);
 }
 
@@ -137,7 +137,7 @@ function go(p: number) {
   color: var(--ink-soft);
   font-size: var(--text-sm);
   font-family: var(--font-mono);
-  transition: all var(--dur-fast) var(--ease);
+  transition: all var(--duration-fast) var(--ease-out);
 }
 
 .pager__btn:hover:not(:disabled):not(.pager__btn--on) {

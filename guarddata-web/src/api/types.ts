@@ -99,6 +99,8 @@ export interface RunResult {
 export interface Incident {
   id: number
   tableId: number
+  /** 表的展示名：优先接入时填的显示名，否则物理表名。表被移除后为 null */
+  tableName: string | null
   severity: Severity
   status: IncidentStatus
   fromTs: string

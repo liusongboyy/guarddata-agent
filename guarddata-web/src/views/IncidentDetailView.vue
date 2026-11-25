@@ -18,7 +18,7 @@ import {
   type IncidentAction,
 } from '../api/guard'
 import { errorMessage } from '../api/http'
-import type { Anomaly, Attribution, Finding, IncidentDetail } from '../api/types'
+import type { Anomaly, Attribution, Finding, Incident, IncidentDetail } from '../api/types'
 import {
   attributionStyle,
   confidenceStyle,
@@ -129,6 +129,16 @@ function durationOf(i: IncidentDetail): string {
   return m > 0 ? humanizeDuration(m) : '单点'
 }
 
+/**
+ * 事件标题去掉「高优先级：」前缀。
+ *
+ * 严重度已由竖条与徽标表达，前缀只是重复——而它占掉了标题最前面的位置，
+ * 那里应该放真正描述问题的话。
+ */
+function issueOf(i: Incident): string {
+  return i.title.replace(/^[^：]*：/, '')
+}
+
 function anomalyTitle(a: Anomaly): string {
   return a.monitoringFailure ? '监控失效' : a.kind
 }
@@ -138,8 +148,8 @@ function anomalyTitle(a: Anomaly): string {
   <AsyncBlock :loading="loading" :error="error" @retry="load">
     <div v-if="detail">
       <PageHeader
-        :title="detail.incident.title"
-        :description="`事件 #${detail.incident.id} · 起始 ${formatTime(detail.incident.fromTs)} · 持续 ${durationOf(detail)}`"
+        :title="issueOf(detail.incident)"
+        :description="`${detail.incident.tableName ?? `表 #${detail.incident.tableId}`} · 事件 #${detail.incident.id} · 起始 ${formatTime(detail.incident.fromTs)} · ${durationOf(detail)}`"
       >
         <template #actions>
           <button
@@ -160,13 +170,13 @@ function anomalyTitle(a: Anomaly): string {
           </button>
           <button
             v-if="detail.incident.status !== 'RESOLVED' && detail.incident.status !== 'IGNORED'"
-            class="btn btn--quiet"
+            class="btn btn-quiet"
             :disabled="busy"
             @click="ignore"
           >
             忽略
           </button>
-          <button class="btn btn--quiet" :disabled="busy" @click="falsePositive">
+          <button class="btn btn-quiet" :disabled="busy" @click="falsePositive">
             这是误报
           </button>
         </template>
@@ -174,7 +184,8 @@ function anomalyTitle(a: Anomaly): string {
 
       <p v-if="notice" class="notice">{{ notice }}</p>
 
-      <!-- 事件概要：三个关键读数 -->
+      <!-- 事件概要：关键读数。严重度用左侧竖条表达，与列表页同一语言 -->
+      <div class="sev-strip" :class="`sev-strip--${detail.incident.severity}`" aria-hidden="true" />
       <section class="readout" aria-label="事件概要">
         <div class="readout__cell">
           <span class="readout__label">严重度</span>
@@ -207,7 +218,7 @@ function anomalyTitle(a: Anomaly): string {
               size="sm"
             />
             <span class="panel__spacer" />
-            <button class="btn btn--quiet" :disabled="busy" @click="attribute">
+            <button class="btn btn-quiet" :disabled="busy" @click="attribute">
               {{ attribution ? '重新归因' : '开始归因' }}
             </button>
           </div>
@@ -301,9 +312,33 @@ function anomalyTitle(a: Anomaly): string {
 </template>
 
 <style scoped>
+/*
+ * 严重度竖条：与列表页同一语言（明度差，不靠色相）。
+ * 它贴在概要区左侧，让"这件事多严重"在进入页面第一眼就能读到，
+ * 而不必去读右上角的徽标文字。
+ */
+.sev-strip {
+  width: 100%;
+  height: 3px;
+  margin-bottom: var(--space-4);
+  border-radius: 2px;
+  background: var(--line);
+}
+
+.sev-strip--FAIL,
+.sev-strip--HIGH,
+.sev-strip--CRITICAL {
+  background: var(--ink);
+}
+
+.sev-strip--WARN,
+.sev-strip--MEDIUM {
+  background: var(--line-strong);
+}
+
 .notice {
-  padding: var(--sp-2) var(--sp-3);
-  margin-bottom: var(--sp-3);
+  padding: var(--space-2) var(--space-3);
+  margin-bottom: var(--space-3);
   background: var(--accent-soft);
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
@@ -317,12 +352,12 @@ function anomalyTitle(a: Anomaly): string {
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   background: var(--surface);
-  margin-bottom: var(--sp-4);
+  margin-bottom: var(--space-4);
   overflow: hidden;
 }
 
 .readout__cell {
-  padding: var(--sp-3) var(--sp-4);
+  padding: var(--space-3) var(--space-4);
   border-right: 1px solid var(--line);
   display: flex;
   flex-direction: column;
@@ -353,7 +388,7 @@ function anomalyTitle(a: Anomaly): string {
 .columns {
   display: grid;
   grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
-  gap: var(--sp-4);
+  gap: var(--space-4);
   align-items: start;
 }
 
@@ -373,18 +408,18 @@ function anomalyTitle(a: Anomaly): string {
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   background: var(--surface);
-  padding: var(--sp-4);
+  padding: var(--space-4);
 }
 
 .panel__head {
   display: flex;
   align-items: center;
-  gap: var(--sp-2);
-  margin-bottom: var(--sp-3);
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
 }
 
 .panel__title {
-  font-size: var(--text-md);
+  font-size: var(--text-base);
 }
 
 .panel__spacer {
@@ -399,7 +434,7 @@ function anomalyTitle(a: Anomaly): string {
 .panel__empty {
   font-size: var(--text-sm);
   color: var(--ink-soft);
-  padding: var(--sp-3);
+  padding: var(--space-3);
   background: var(--surface-sunk);
   border-radius: var(--radius-sm);
   line-height: 1.6;
@@ -407,18 +442,18 @@ function anomalyTitle(a: Anomaly): string {
 
 .panel__empty--bad {
   background: var(--fail-soft);
-  border: 1px solid var(--fail-line);
+  border: 1px solid var(--line-strong);
   color: var(--fail);
 }
 
 .panel__stop {
   font-size: var(--text-sm);
   color: var(--warn);
-  margin-bottom: var(--sp-2);
+  margin-bottom: var(--space-2);
 }
 
 .panel__meta {
-  margin-top: var(--sp-3);
+  margin-top: var(--space-3);
   font-size: var(--text-xs);
   color: var(--ink-faint);
   word-break: break-all;
@@ -427,7 +462,7 @@ function anomalyTitle(a: Anomaly): string {
 .findings {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-2);
+  gap: var(--space-2);
 }
 
 .anomalies {
@@ -436,19 +471,19 @@ function anomalyTitle(a: Anomaly): string {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--sp-2);
+  gap: var(--space-2);
 }
 
 .anomaly {
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  padding: var(--sp-2) var(--sp-3);
+  padding: var(--space-2) var(--space-3);
 }
 
 .anomaly__top {
   display: flex;
   align-items: center;
-  gap: var(--sp-2);
+  gap: var(--space-2);
 }
 
 .anomaly__kind {
@@ -469,8 +504,8 @@ function anomalyTitle(a: Anomaly): string {
 .anomaly__facts {
   display: grid;
   grid-template-columns: max-content 1fr;
-  gap: 1px var(--sp-3);
-  margin: var(--sp-2) 0 0;
+  gap: 1px var(--space-3);
+  margin: var(--space-2) 0 0;
   font-size: var(--text-xs);
 }
 
@@ -487,7 +522,7 @@ function anomalyTitle(a: Anomaly): string {
 
 
 .back-row {
-  margin-top: var(--sp-5);
+  margin-top: var(--space-5);
   font-size: var(--text-sm);
 }
 </style>
