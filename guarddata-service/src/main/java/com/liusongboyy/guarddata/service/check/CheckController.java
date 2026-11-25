@@ -33,14 +33,33 @@ public class CheckController {
     private final CheckService service;
     private final CheckRunService runner;
     private final CheckSaveService saver;
+    private final MetricSeriesService series;
     private final CurrentUser currentUser;
 
     public CheckController(CheckService service, CheckRunService runner,
-                           CheckSaveService saver, CurrentUser currentUser) {
+                           CheckSaveService saver, MetricSeriesService series,
+                           CurrentUser currentUser) {
         this.service = service;
         this.runner = runner;
         this.saver = saver;
+        this.series = series;
         this.currentUser = currentUser;
+    }
+
+    /**
+     * 指标时间序列 + 基带。
+     *
+     * <p>回答「这条指标过去是什么走势、这个点算不算偏」。
+     * 只读，不查业务库——读的是本系统自己的指标点表。
+     *
+     * @param days 往回取多少天（含今天），默认 30
+     */
+    @GetMapping("/{id}/series")
+    @PreAuthorize("@perm.has('guard.admin.checks')")
+    public Result<java.util.Map<String, Object>> series(
+            @PathVariable long id,
+            @RequestParam(defaultValue = "30") int days) {
+        return Result.success(series.series(id, days));
     }
 
     @GetMapping

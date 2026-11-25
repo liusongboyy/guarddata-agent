@@ -319,3 +319,32 @@ export interface CheckSaveRequest {
   scheduleJson?: string | null
   enabled?: boolean | null
 }
+
+// ── 基线视图 ──
+
+/** 指标时间序列中的一个点。基带字段在历史不足时为 null。 */
+export interface SeriesPoint {
+  ts: string
+  value: number
+  sampled: boolean
+  /** 该点当时算出的基线中心；历史不足时为 null */
+  center: number | null
+  /** 基带下界 = center − 3σ */
+  lower: number | null
+  /** 基带上界 = center + 3σ */
+  upper: number | null
+  sigma: number | null
+  historySize: number
+}
+
+export interface MetricSeries {
+  checkId: number
+  checkName: string
+  from: string
+  to: string
+  points: SeriesPoint[]
+  /** 一句话说明基带是怎么算的，直接显示给用户 */
+  baselineExplanation: string
+  /** 最近一次执行时落库的基线 JSON（原始依据） */
+  lastRunBaselineJson?: string
+}

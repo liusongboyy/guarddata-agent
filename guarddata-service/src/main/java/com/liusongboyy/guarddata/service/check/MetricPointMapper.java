@@ -81,8 +81,47 @@ public interface MetricPointMapper {
             """)
     Long findRunId(@Param("checkId") long checkId, @Param("ts") LocalDateTime ts);
 
+    /**
+     * 某条检查在时间窗内的全部指标点（含当期）。
+     *
+     * <p>与 {@link #selectHistory} 的区别：那个是"算基线用的历史"，
+     * 严格要求 {@code ts < 目标时间}；这个是**给人看的走势**，
+     * 包含当期——用户要看到"今天这个点落在基带内还是外"。
+     *
+     * @param from 下界（含）
+     * @param to   上界（不含）
+     */
+    @Select("""
+            SELECT value, ts, sampled, sample_ratio AS sampleRatio
+            FROM gd_metric_point
+            WHERE check_id = #{checkId}
+              AND ts >= #{from}
+              AND ts < #{to}
+            ORDER BY ts
+            """)
+    List<MetricPointRow> selectRange(@Param("checkId") long checkId,
+                                    @Param("from") LocalDateTime from,
+                                    @Param("to") LocalDateTime to);
+
+    /** 该检查最接近 {@code at} 的那条执行记录（往前找）。用于读回当时的基线。 */
+    @Select("""
+            SELECT baseline_json AS baselineJson, score, score_kind AS scoreKind,
+                   deviation, confidence, status
+            FROM gd_check_run
+            WHERE check_id = #{checkId} AND ts <= #{at}
+            ORDER BY ts DESC
+            LIMIT 1
+            """)
+    RunRow selectRunAtOrBefore(@Param("checkId") long checkId,
+                              @Param("at") LocalDateTime at);
+
     /** 指标点读模型。{@code value} 用 BigDecimal 保精度。 */
     record MetricPointRow(BigDecimal value, LocalDateTime ts, boolean sampled,
                           BigDecimal sampleRatio) {
+    }
+
+    /** 一次执行的关键读数。基线视图用它回答"那个点当时是怎么判的"。 */
+    record RunRow(String baselineJson, Double score, String scoreKind,
+                  Double deviation, String confidence, String status) {
     }
 }

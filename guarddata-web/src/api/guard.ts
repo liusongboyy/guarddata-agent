@@ -5,6 +5,7 @@
 import { del, get, post, put } from './http'
 import type {
   Attribution,
+  MetricSeries,
   Check,
   CheckSaveRequest,
   ConnectionTestResult,
@@ -113,6 +114,15 @@ export const runCheck = (id: number, targetDay?: string) => {
   const q = targetDay ? `?targetDay=${encodeURIComponent(targetDay)}` : ''
   return post<RunResult>(`${BASE}/admin/checks/${id}/run${q}`)
 }
+
+/**
+ * 指标时间序列 + 基带。
+ *
+ * 回答「这条指标过去是什么走势、这个点算不算偏」。
+ * 读的是本系统的指标点表，**不查业务库**，所以每次打开都安全。
+ */
+export const getCheckSeries = (checkId: number, days = 30) =>
+  get<MetricSeries>(`${BASE}/admin/checks/${checkId}/series?days=${days}`)
 
 // ── 事件 ──
 

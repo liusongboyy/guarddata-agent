@@ -18,11 +18,12 @@
  * 副标题写明它会查库，避免人以为这是个无副作用的操作。
  */
 import { computed, onMounted, ref, watch } from 'vue'
-import { deleteCheck, listChecks, listTables, removeTable, runCheck } from '../api/guard'
+import { deleteCheck, getCheckSeries, listChecks, listTables, removeTable, runCheck } from '../api/guard'
 import { errorMessage } from '../api/http'
-import type { Check, GuardTable, RunResult } from '../api/types'
+import type { Check, GuardTable, MetricSeries, RunResult } from '../api/types'
 import { formatTime, verdictStyle } from '../api/verdict'
 import AsyncBlock from '../components/AsyncBlock.vue'
+import BaselineChart from '../components/BaselineChart.vue'
 import CheckForm from '../components/CheckForm.vue'
 import Pagination from '../components/Pagination.vue'
 import StatusBadge from '../components/StatusBadge.vue'
@@ -43,6 +44,53 @@ const notice = ref('')
 const lastRuns = ref<Record<number, RunResult>>({})
 /** 表单状态：null=不显示；'new'=新建；Check=编辑 */
 const formState = ref<'new' | Check | null>(null)
+
+/**
+ * 基线视图：当前展开走势的那条检查。
+ *
+ * 一次只展开一条——同一页画多条折线会让纵轴量程无法调和
+ * （行数上万、空值率 0~1，放一起两者都成直线）。
+ */
+const seriesOpen = ref<Check | null>(null)
+const seriesData = ref<MetricSeries | null>(null)
+const seriesLoading = ref(false)
+const seriesError = ref<unknown>(null)
+const seriesDays = ref(30)
+
+async function openSeries(c: Check) {
+  if (seriesOpen.value?.id === c.id) {
+    // 再点一次收起
+    seriesOpen.value = null
+    seriesData.value = null
+    return
+  }
+  seriesOpen.value = c
+  seriesData.value = null
+  seriesError.value = null
+  seriesLoading.value = true
+  try {
+    seriesData.value = await getCheckSeries(c.id, seriesDays.value)
+  } catch (e) {
+    seriesError.value = e
+  } finally {
+    seriesLoading.value = false
+  }
+}
+
+async function changeSeriesDays(d: number) {
+  seriesDays.value = d
+  if (seriesOpen.value) {
+    seriesLoading.value = true
+    seriesError.value = null
+    try {
+      seriesData.value = await getCheckSeries(seriesOpen.value.id, d)
+    } catch (e) {
+      seriesError.value = e
+    } finally {
+      seriesLoading.value = false
+    }
+  }
+}
 
 // ── 表清单的搜索与分页 ──
 //
@@ -594,6 +642,15 @@ function tableTitle(t: GuardTable): string {
                   但它会真查业务库，所以不用实心按钮：那会让人以为
                   点下去没有副作用。
                 -->
+                <button
+                  class="act"
+                  type="button"
+                  :class="{ 'act-on': seriesOpen?.id === c.id }"
+                  :aria-expanded="seriesOpen?.id === c.id"
+                  @click="openSeries(c)"
+                >
+                  {{ seriesOpen?.id === c.id ? '收起走势' : '走势' }}
+                </button>
                 <button class="act" type="button" @click="openEdit(c)">编辑</button>
                 <button class="act act-danger" type="button" @click="removeCheck(c)">删除</button>
                 <button
@@ -661,6 +718,39 @@ function tableTitle(t: GuardTable): string {
                   <summary>这次实际执行的 SQL</summary>
                   <pre>{{ lastRun(c)!.sql }}</pre>
                 </details>
+              </div>
+
+              <!--
+                基线视图。放在执行结果之后：先看到"这一次的结果"，
+                再问"那过去是什么样"——两段是同一个问题的两级。
+              -->
+              <div v-if="seriesOpen?.id === c.id" class="series">
+                <div class="series__head">
+                  <span class="series__title">指标走势</span>
+                  <div class="seg">
+                    <button
+                      v-for="d in [7, 30, 90]"
+                      :key="d"
+                      type="button"
+                      class="seg__item"
+                      :class="{ 'seg__item--on': seriesDays === d }"
+                      :disabled="seriesLoading"
+                      @click="changeSeriesDays(d)"
+                    >{{ d }} 天</button>
+                  </div>
+                  <span class="series__spacer" />
+                </div>
+
+                <AsyncBlock
+                  :loading="seriesLoading"
+                  :error="seriesError"
+                  @retry="openSeries(c)"
+                >
+                  <BaselineChart v-if="seriesData" :series="seriesData" />
+                  <p v-else-if="!seriesLoading" class="series__empty">
+                    这条检查还没有指标点。点「立即执行」跑一次，或等调度器按计划执行。
+                  </p>
+                </AsyncBlock>
               </div>
             </article>
           </div>
@@ -783,6 +873,11 @@ function tableTitle(t: GuardTable): string {
 }
 
 /* 卡片里的次主操作：字重略高，但仍无底色——它没有副作用 */
+.act-on {
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
 .act-run {
   font-weight: 650;
   color: var(--ink);
@@ -1439,6 +1534,80 @@ function tableTitle(t: GuardTable): string {
 
 .check-card__meta {
   margin-top: var(--space-3);
+}
+
+/* ── 基线视图 ── */
+.series {
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--line);
+}
+
+.series__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.series__title {
+  font-size: var(--text-xs);
+  font-weight: 650;
+  letter-spacing: var(--track-label);
+  color: var(--ink-soft);
+}
+
+.series__spacer {
+  flex: 1;
+}
+
+/* 时段切换：与事件页的状态筛选同一套分段控件观感 */
+.seg {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunk);
+}
+
+.seg__item {
+  padding: 3px 9px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: 11px;
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+
+.seg__item:hover:not(:disabled) {
+  color: var(--ink);
+}
+
+.seg__item:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.seg__item--on {
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 650;
+  box-shadow: var(--shadow-sm);
+}
+
+.series__empty {
+  padding: var(--space-4);
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius);
+  font-size: var(--text-sm);
+  color: var(--ink-faint);
+  text-align: center;
 }
 
 /* ── 执行结果 ── */
