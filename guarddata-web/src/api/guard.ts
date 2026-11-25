@@ -126,6 +126,16 @@ export const listIncidents = (
   return get<Page<Incident>>(`${BASE}/incidents?${params}`)
 }
 
+/**
+ * 各状态的事件数。
+ *
+ * 列表页顶部的概览用它。**与分页接口分开**：分页只回当前筛选下的总数，
+ * 而"待处理 3 / 处理中 1 / 已解决 12"需要跨状态的全量计数。
+ */
+export const getIncidentCounts = () =>
+  get<Record<'OPEN' | 'ACKNOWLEDGED' | 'RESOLVED' | 'IGNORED' | 'TOTAL', number>>(
+    `${BASE}/incidents/counts`)
+
 export const getIncident = (id: number) =>
   get<IncidentDetail>(`${BASE}/incidents/${id}`)
 

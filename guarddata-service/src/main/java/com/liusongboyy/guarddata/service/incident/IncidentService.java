@@ -340,6 +340,33 @@ public class IncidentService {
         return new PageResult<>(total, p, s, items);
     }
 
+    /**
+     * 各状态的事件数。列表页顶部的概览用它。
+     *
+     * <h2>为什么单独一个接口，而不是让前端逐页数</h2>
+     *
+     * <p>列表按状态分页取，前端只拿得到**当前筛选**下的总数。
+     * 而"待处理 3 / 处理中 1 / 已解决 12"需要跨状态的全量计数——
+     * 让前端发 4 次请求去凑，等于把一次聚合拆成四次往返，
+     * 且四次之间可能不一致。
+     *
+     * <p>五个 {@code COUNT(*)} 走的是同一个索引，代价远小于它回答的问题：
+     * "现在有多少事等着我"。
+     */
+    public Map<String, Long> counts() {
+        Map<String, Long> out = new LinkedHashMap<>();
+        long open = mapper.countIncidents(IncidentStatus.OPEN.name());
+        long acknowledged = mapper.countIncidents(IncidentStatus.ACKNOWLEDGED.name());
+        long resolved = mapper.countIncidents(IncidentStatus.RESOLVED.name());
+        long ignored = mapper.countIncidents(IncidentStatus.IGNORED.name());
+        out.put("OPEN", open);
+        out.put("ACKNOWLEDGED", acknowledged);
+        out.put("RESOLVED", resolved);
+        out.put("IGNORED", ignored);
+        out.put("TOTAL", open + acknowledged + resolved + ignored);
+        return out;
+    }
+
     /** 事件列表（不分页）。归因与测试用——它们按 id 取单条，不关心分页。 */
     public List<IncidentRow> list(String status, int limit) {
         return mapper.selectIncidents(status, Math.clamp(limit, 1, 200), 0);

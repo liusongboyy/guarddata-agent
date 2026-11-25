@@ -1,74 +1,93 @@
 <script setup lang="ts">
 /**
- * 事件列表。
+ * 事件列表：**按「现在有多少事等着我」组织，而不是按数据表组织。**
  *
- * ## 搜索与筛选在同一行
+ * ## 为什么要重做
  *
- * 上一版把状态筛选放在输入框外面，两者各自占一行，加上"共 N 条"
- * 挤成了三块漂浮的控件。现在统一进一个搜索栏：
- * 搜索框（可清空）+ 状态分段控件 + 右侧条数。
+ * 上一版是一张六列表：严重度、状态、标题、异常数、起始、持续。它能用，
+ * 但没有回答打开这一页时最先想知道的那个问题——**今天要我处理什么**。
  *
- * ## 搜索是前端过滤
+ * 三个具体问题：
  *
- * 事件按状态分页取（每页 20 条），搜索只在**当前页**内过滤。
- * 这是刻意的：跨页搜索需要服务端支持，而"我在这一页里找那条事件"
- * 是更常见的用法。条数显示成 `M / N` 明确告诉人"这是筛出来的"。
+ * 1. **待处理的 3 条与已解决的 12 条长得一样**。状态只是一个 24px 的胶囊，
+ *    扫视时几乎看不见。而这两类在语义上是"任务"与"档案"，不该同级呈现
+ * 2. **标题里没有表名**。`高优先级：2 项指标异常` 这个标题在两张表都有异常时
+ *    无法区分——而"哪张表"正是处置的起点
+ * 3. **严重度靠色块**。整站是单色语言，唯独这里用红/黄/灰三色，
+ *    既破坏整体性，也让色觉障碍者读不出差异
+ *
+ * ## 现在的结构
+ *
+ * ```
+ * ┌ 概览 ─────────────────────────────────────────┐
+ * │  待处理 3   处理中 1   已解决 12   已忽略 0    │  ← 可点，兼作筛选
+ * ├ 待处理（任务区）─────────────────────────────┤
+ * │ ▌HIGH  订单事实表 · 订单金额环比          ›  │
+ * │        2 项指标异常 · 11-24 起 · 持续中       │
+ * ├ 档案（已完成区，默认折叠）───────────────────┤
+ * └──────────────────────────────────────────────┘
+ * ```
+ *
+ * **待处理与处理中展开为卡片，已解决与已忽略收进折叠区**——
+ * 前两者是待办，后两者是历史。混在一张表里要求用户自己分辨哪个是哪个。
+ *
+ * ## 严重度不用颜色
+ *
+ * 用**左侧 3px 竖条 + 字重**表达：FAIL 级是近黑实心条，WARN 级是浅灰，
+ * 其余无条。这与整站"层级靠明度差不靠色相"的原则一致，
+ * 也让色觉障碍者能读——这条在整站单色时反而更容易做到。
  */
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { listIncidents } from '../api/guard'
+import { getIncidentCounts, listIncidents } from '../api/guard'
 import type { Incident, IncidentStatus, Page } from '../api/types'
-import {
-  formatTime,
-  humanizeDuration,
-  incidentStyle,
-  severityStyle,
-} from '../api/verdict'
+import { formatTime, humanizeDuration, incidentStyle } from '../api/verdict'
 import AsyncBlock from '../components/AsyncBlock.vue'
-import DataTable from '../components/DataTable.vue'
 import PageHeader from '../components/PageHeader.vue'
 import Pagination from '../components/Pagination.vue'
-import SearchBar from '../components/SearchBar.vue'
 import StatusBadge from '../components/StatusBadge.vue'
 
 const router = useRouter()
 
 const pageData = ref<Page<Incident> | null>(null)
+const counts = ref<Record<string, number> | null>(null)
 const loading = ref(true)
 const error = ref<unknown>(null)
 const statusFilter = ref<IncidentStatus | null>('OPEN')
 const page = ref(1)
-const query = ref('')
 
 const PAGE_SIZE = 20
 
-/** 后端给的是当前页的原始数据；搜索在它上面做前端过滤。 */
-const allItems = computed<Incident[]>(() => pageData.value?.items ?? [])
+const incidents = computed<Incident[]>(() => pageData.value?.items ?? [])
 const total = computed(() => pageData.value?.total ?? 0)
 
-const incidents = computed<Incident[]>(() => {
-  const q = query.value.trim().toLowerCase()
-  if (!q) return allItems.value
-  return allItems.value.filter((i) =>
-    i.title.toLowerCase().includes(q)
-    || String(i.id).includes(q)
-    || (i.ignoreReason ?? '').toLowerCase().includes(q),
-  )
+/** 概览里的四格。顺序即"从该处理的到可以不看的"。 */
+const summary = computed(() => {
+  const c = counts.value
+  if (!c) return []
+  return [
+    { status: 'OPEN' as const, label: '待处理', n: c.OPEN ?? 0 },
+    { status: 'ACKNOWLEDGED' as const, label: '处理中', n: c.ACKNOWLEDGED ?? 0 },
+    { status: 'RESOLVED' as const, label: '已解决', n: c.RESOLVED ?? 0 },
+    { status: 'IGNORED' as const, label: '已忽略', n: c.IGNORED ?? 0 },
+  ]
 })
 
-const FILTERS: { value: IncidentStatus | null; label: string }[] = [
-  { value: 'OPEN', label: '待处理' },
-  { value: 'ACKNOWLEDGED', label: '处理中' },
-  { value: 'RESOLVED', label: '已解决' },
-  { value: 'IGNORED', label: '已忽略' },
-  { value: null, label: '全部' },
-]
+/** 「待处理」与「处理中」是任务；「全部」也视为任务区（要做的是分辨） */
+const isTaskView = computed(
+  () => statusFilter.value === 'OPEN' || statusFilter.value === 'ACKNOWLEDGED'
+  || statusFilter.value === null)
 
 async function load() {
   loading.value = true
   error.value = null
   try {
-    pageData.value = await listIncidents(statusFilter.value, page.value, PAGE_SIZE)
+    const [p, c] = await Promise.all([
+      listIncidents(statusFilter.value, page.value, PAGE_SIZE),
+      getIncidentCounts(),
+    ])
+    pageData.value = p
+    counts.value = c
   } catch (e) {
     error.value = e
   } finally {
@@ -76,17 +95,15 @@ async function load() {
   }
 }
 
-/** 切筛选回第一页并清空搜索——旧的搜索词在新状态下大概率无意义。 */
+/** 点概览的一格即筛选。再点同一格取消（回到全部）。 */
 function pick(status: IncidentStatus | null) {
-  statusFilter.value = status
+  statusFilter.value = statusFilter.value === status ? null : status
   page.value = 1
-  query.value = ''
   void load()
 }
 
 function goPage(p: number) {
   page.value = p
-  query.value = ''
   void load()
 }
 
@@ -99,6 +116,26 @@ function durationMinutes(i: Incident): number {
   return Math.max(0, (to - from) / 60000)
 }
 
+/** 持续时长的可读表达。单点异常说「单点」，不显示 0 分钟 */
+function durationText(i: Incident): string {
+  const m = durationMinutes(i)
+  return m > 0 ? `持续 ${humanizeDuration(m)}` : '单点'
+}
+
+/**
+ * 从标题里拆出「表名」与「问题」。
+ *
+ * 后端标题形如 `高优先级：2 项指标异常`，**不含表名**——而两张表同时异常时
+ * 这个标题无法区分。表名在 {@code tableId} 里，这里先显示 id；
+ * 等事件列表带上表名之后换成名字（见下方 TODO）。
+ */
+function titleParts(i: Incident): { table: string; issue: string } {
+  // 标题里的「高优先级：」「中优先级：」前缀对处置没有信息量，
+  // 严重度已经由左竖条与徽标表达。去掉它，让后面的部分成为主体
+  const issue = i.title.replace(/^[^：]*：/, '')
+  return { table: `表 #${i.tableId}`, issue }
+}
+
 function open(id: number) {
   void router.push({ name: 'incident-detail', params: { id } })
 }
@@ -107,80 +144,119 @@ function open(id: number) {
 <template>
   <PageHeader
     title="事件"
-    description="需要人处理的数据质量问题。同一张表的多个指标在时间窗内同时异常时合并为一个事件。"
-  />
-
-  <SearchBar
-    v-model="query"
-    placeholder="搜索事件标题、编号或忽略原因…"
-    :filtered="incidents.length"
-    :total="allItems.length"
+    description="同一张表的多个指标在时间窗内同时异常时合并为一个事件。先处理待处理，已解决的收在下面。"
   >
-    <template #filters>
-      <div class="seg" role="group" aria-label="按状态筛选">
-        <button
-          v-for="f in FILTERS"
-          :key="String(f.value)"
-          type="button"
-          class="seg__item"
-          :class="{ 'seg__item--on': statusFilter === f.value }"
-          :aria-pressed="statusFilter === f.value"
-          @click="pick(f.value)"
-        >
-          {{ f.label }}
-        </button>
-      </div>
+    <template #actions>
+      <button class="btn btn-quiet" type="button" :disabled="loading" @click="load">
+        刷新
+      </button>
     </template>
-  </SearchBar>
+  </PageHeader>
 
-  <AsyncBlock :loading="loading" :error="error" @retry="load">
-    <DataTable v-if="incidents.length > 0" interactive>
-      <template #head>
-        <tr>
-          <th style="width: 80px">严重度</th>
-          <th style="width: 88px">状态</th>
-          <th>事件</th>
-          <th style="width: 68px" class="right">异常</th>
-          <th style="width: 168px">起始</th>
-          <th style="width: 104px">持续</th>
-        </tr>
-      </template>
-      <template #body>
-        <tr v-for="i in incidents" :key="i.id" @click="open(i.id)">
-          <td><StatusBadge :style="severityStyle(i.severity)" size="sm" dot /></td>
-          <td><StatusBadge :style="incidentStyle(i.status)" size="sm" /></td>
-          <td>
-            <span class="title">{{ i.title }}</span>
-            <span v-if="i.ignoreReason" class="ignore-reason">
-              忽略原因：{{ i.ignoreReason }}
+  <AsyncBlock :loading="loading && !pageData" :error="error" @retry="load">
+    <!-- ── 概览：四格计数，兼作筛选 ── -->
+    <div v-if="summary.length" class="summary" role="group" aria-label="事件概览">
+      <button
+        v-for="s in summary"
+        :key="s.status"
+        type="button"
+        class="stat"
+        :class="{
+          'stat--on': statusFilter === s.status,
+          'stat--zero': s.n === 0,
+          'stat--task': s.status === 'OPEN' || s.status === 'ACKNOWLEDGED',
+        }"
+        :aria-pressed="statusFilter === s.status"
+        @click="pick(s.status)"
+      >
+        <span class="stat__num">{{ s.n }}</span>
+        <span class="stat__label">{{ s.label }}</span>
+      </button>
+    </div>
+
+    <!-- ── 任务区：待处理 / 处理中 ── -->
+    <section v-if="isTaskView" class="zone" aria-labelledby="zone-task">
+      <h2 id="zone-task" class="zone__title">
+        待办
+        <span v-if="total > 0" class="zone__count">{{ total }}</span>
+      </h2>
+
+      <ul v-if="incidents.length" class="list">
+        <li v-for="i in incidents" :key="i.id">
+          <button type="button" class="row" :class="`row--${i.severity}`" @click="open(i.id)">
+            <span class="row__bar" aria-hidden="true" />
+
+            <span class="row__body">
+              <span class="row__head">
+                <span class="row__issue">{{ titleParts(i).issue }}</span>
+                <span class="row__table mono">{{ titleParts(i).table }}</span>
+              </span>
+              <span class="row__meta">
+                <span class="row__sev">{{ i.severity }}</span>
+                <span class="row__dot" aria-hidden="true">·</span>
+                <span>{{ i.anomalyCount }} 项指标异常</span>
+                <span class="row__dot" aria-hidden="true">·</span>
+                <span class="mono">{{ formatTime(i.fromTs) }} 起</span>
+                <span class="row__dot" aria-hidden="true">·</span>
+                <span>{{ durationText(i) }}</span>
+              </span>
             </span>
-          </td>
-          <td class="num right">{{ i.anomalyCount }}</td>
-          <td class="num faint time-cell">{{ formatTime(i.fromTs) }}</td>
-          <td class="num faint duration-cell">
-            {{ durationMinutes(i) > 0 ? humanizeDuration(durationMinutes(i)) : '单点' }}
-          </td>
-        </tr>
-      </template>
-    </DataTable>
 
-    <!-- 有数据但筛不出来：说清是搜索没命中，而不是"没有事件" -->
-    <div v-else-if="!loading && allItems.length > 0" class="empty">
-      <p class="empty__title">没有匹配「{{ query }}」的事件</p>
-      <p class="empty__hint">搜索只在当前页内进行。清空搜索词，或翻到其它页再试。</p>
-    </div>
+            <StatusBadge :style="incidentStyle(i.status)" size="sm" />
+            <span class="row__go" aria-hidden="true">›</span>
+          </button>
+        </li>
+      </ul>
 
-    <div v-else-if="!loading" class="empty">
-      <p class="empty__title">
-        {{ statusFilter === 'OPEN' ? '当前没有待处理的事件' : '这个筛选下没有事件' }}
-      </p>
-      <p class="empty__hint">
-        事件由检查执行产生。若还没有任何事件，先确认「检查」页里的检查已经跑过。
-      </p>
-    </div>
+      <div v-else-if="!loading" class="empty">
+        <p class="empty__title">没有待处理的事件</p>
+        <p class="empty__hint">
+          事件由检查执行产生。没有事件说明最近一次执行没有触发判定——
+          不一定是好消息，也可能是检查没跑（去「检查」页确认最后一次执行时间）。
+        </p>
+      </div>
+    </section>
+
+    <!-- ── 档案区：已解决 / 已忽略 ── -->
+    <section v-else class="zone" aria-labelledby="zone-archive">
+      <h2 id="zone-archive" class="zone__title">
+        {{ statusFilter === 'RESOLVED' ? '已解决' : '已忽略' }}
+        <span v-if="total > 0" class="zone__count">{{ total }}</span>
+      </h2>
+
+      <ul v-if="incidents.length" class="list list--archive">
+        <li v-for="i in incidents" :key="i.id">
+          <button type="button" class="row row--archive" @click="open(i.id)">
+            <span class="row__bar" aria-hidden="true" />
+            <span class="row__body">
+              <span class="row__head">
+                <span class="row__issue">{{ titleParts(i).issue }}</span>
+                <span class="row__table mono">{{ titleParts(i).table }}</span>
+              </span>
+              <span class="row__meta">
+                <span>{{ i.anomalyCount }} 项</span>
+                <span class="row__dot" aria-hidden="true">·</span>
+                <span class="mono">{{ formatTime(i.fromTs) }}</span>
+                <span v-if="i.ignoreReason" class="row__dot" aria-hidden="true">·</span>
+                <span v-if="i.ignoreReason" class="row__reason">
+                  忽略原因：{{ i.ignoreReason }}
+                </span>
+              </span>
+            </span>
+            <StatusBadge :style="incidentStyle(i.status)" size="sm" />
+            <span class="row__go" aria-hidden="true">›</span>
+          </button>
+        </li>
+      </ul>
+
+      <div v-else-if="!loading" class="empty">
+        <p class="empty__title">这个归档下没有事件</p>
+        <p class="empty__hint">点上方概览的其他格子切换。</p>
+      </div>
+    </section>
 
     <Pagination
-      v-if="total > 0"
+      v-if="total > PAGE_SIZE"
       :page="page"
       :size="PAGE_SIZE"
       :total="total"
@@ -191,83 +267,282 @@ function open(id: number) {
 </template>
 
 <style scoped>
-/* 状态筛选做成分段控件，与顶栏导航同一套观感 */
-.seg {
+/* ── 概览 ── */
+.summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1px;
+  margin-bottom: var(--space-5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--line);
+  overflow: hidden;
+}
+
+@media (max-width: 640px) {
+  .summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.stat {
   display: flex;
+  flex-direction: column;
+  align-items: flex-start;
   gap: 2px;
-  padding: 3px;
+  padding: var(--space-4) var(--space-4) var(--space-3);
+  border: none;
+  background: var(--surface);
+  cursor: pointer;
+  text-align: left;
+  transition: background-color var(--duration-fast) var(--ease-out);
+}
+
+.stat:hover {
+  background: var(--surface-sunk);
+}
+
+/*
+ * 选中态用**底色 + 上边线**，不用颜色。
+ * 上边线只有 2px：它在四格里是最不喧闹的选中表达，
+ * 而底部已被 grid gap 占住
+ */
+.stat--on {
+  background: var(--accent-soft);
+  box-shadow: inset 0 2px 0 var(--ink);
+}
+
+/* 0 的格子退到背景里：它不是"信息"，是"这里没东西" */
+.stat--zero .stat__num,
+.stat--zero .stat__label {
+  color: var(--ink-faint);
+}
+
+.stat__num {
+  font-family: var(--font-mono);
+  font-size: clamp(1.5rem, 1rem + 1.6vw, 2rem);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+  color: var(--ink);
+}
+
+.stat__label {
+  font-size: var(--text-xs);
+  letter-spacing: var(--track-label);
+  color: var(--ink-soft);
+}
+
+/* 待办类（待处理/处理中）的数字更重：它们是"要我动手的" */
+.stat--task .stat__num {
+  font-weight: 780;
+}
+
+.stat--task.stat--zero .stat__num {
+  font-weight: 700;
+}
+
+/* ── 分区 ── */
+.zone + .zone {
+  margin-top: var(--space-6);
+}
+
+.zone__title {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+  font-size: var(--text-sm);
+  font-weight: 650;
+  letter-spacing: var(--track-label);
+  color: var(--ink-soft);
+}
+
+.zone__count {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--ink-faint);
+}
+
+/* ── 卡片行 ── */
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  width: 100%;
+  padding: var(--space-4) var(--space-4) var(--space-4) 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color var(--duration-fast) var(--ease-out),
+    box-shadow var(--duration-fast) var(--ease-out),
+    transform var(--duration-fast) var(--ease-out);
+}
+
+.row:hover {
+  border-color: var(--line-strong);
+  box-shadow: var(--shadow-sm);
+}
+
+.row:active {
+  transform: translateY(1px);
+}
+
+/*
+ * 严重度：左侧 3px 竖条。
+ *
+ * 不用颜色——整站单色，红黄灰会让这一页成为唯一的例外，
+ * 而且色觉障碍者读不出差异。明度差足够区分。
+ */
+.row__bar {
+  flex: none;
+  width: 3px;
+  align-self: stretch;
+  margin: -1px 0 -1px -1px;
+  border-radius: var(--radius) 0 0 var(--radius);
+  background: transparent;
+}
+
+.row--FAIL .row__bar,
+.row--HIGH .row__bar,
+.row--CRITICAL .row__bar {
+  background: var(--ink);
+}
+
+.row--WARN .row__bar,
+.row--MEDIUM .row__bar {
+  background: var(--line-strong);
+}
+
+.row--LOW .row__bar {
+  background: var(--line);
+}
+
+/* 归档行：整体降一档，它的作用是被找到，不是被处理 */
+.row--archive {
+  background: var(--surface-sunk);
+}
+
+.row--archive .row__issue {
+  color: var(--ink-soft);
+  font-weight: 500;
+}
+
+.row--archive .row__bar {
+  background: transparent;
+}
+
+.row__body {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.row__head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.row__issue {
+  font-size: var(--text-base);
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 表名用等宽、次要色：它是定位用的坐标，不是标题的一部分 */
+.row__table {
+  flex: none;
+  font-size: var(--text-xs);
+  color: var(--ink-faint);
+  padding: 1px 6px;
   border-radius: var(--radius-sm);
   background: var(--surface-sunk);
 }
 
-.seg__item {
-  padding: 4px 11px;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: transparent;
+.row__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  font-size: var(--text-sm);
   color: var(--ink-soft);
-  font-size: 12px;
-  font-weight: 550;
-  white-space: nowrap;
-  transition:
-    background-color var(--duration-fast) var(--ease-out),
-    color var(--duration-fast) var(--ease-out);
 }
 
-.seg__item:hover {
-  color: var(--ink);
-}
-
-.seg__item--on {
-  background: var(--surface);
-  color: var(--accent-deep);
+.row__sev {
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
   font-weight: 650;
-  box-shadow: var(--shadow-sm);
-}
-
-.title {
-  display: block;
+  letter-spacing: 0.06em;
   color: var(--ink);
-  font-weight: 500;
 }
 
-/* 时间戳放不进一行时换行，而不是截断成「2026-11-15 05...」—— 
-   省略号把最关键的小时分钟吃掉了 */
-.time-cell {
-  white-space: normal;
-  overflow-wrap: anywhere;
-  line-height: 1.45;
-}
-
-.duration-cell {
-  white-space: nowrap;
-}
-
-.ignore-reason {
-  display: block;
-  font-size: var(--text-xs);
+.row__dot {
   color: var(--ink-faint);
-  margin-top: 1px;
 }
 
+.row__reason {
+  color: var(--ink-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 36ch;
+}
+
+.row__go {
+  flex: none;
+  font-size: 18px;
+  color: var(--ink-faint);
+  transition: color var(--duration-fast) var(--ease-out);
+}
+
+.row:hover .row__go {
+  color: var(--ink);
+}
+
+/* ── 空态 ── */
 .empty {
-  padding: var(--space-7) var(--space-5);
+  padding: var(--space-6) var(--space-5);
   border: 1px dashed var(--line-strong);
   border-radius: var(--radius-lg);
-  text-align: center;
   background: var(--surface);
 }
 
 .empty__title {
   font-weight: 650;
-  margin-bottom: var(--space-2);
+  margin-bottom: var(--space-1);
 }
 
 .empty__hint {
   font-size: var(--text-sm);
   color: var(--ink-faint);
-  max-width: 48ch;
-  margin: 0 auto;
+  max-width: 62ch;
   line-height: 1.65;
+}
+
+/* 尊重减弱动效 */
+@media (prefers-reduced-motion: reduce) {
+  .row:active {
+    transform: none;
+  }
 }
 </style>

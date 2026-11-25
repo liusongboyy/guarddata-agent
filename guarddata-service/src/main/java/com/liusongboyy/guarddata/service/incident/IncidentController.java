@@ -73,6 +73,18 @@ public class IncidentController {
         return Result.success(service.page(status, page, size));
     }
 
+    /**
+     * 各状态的事件数。列表页顶部概览用。
+     *
+     * <p>路径放在 {@code /{id}} 之前会被 Spring 正确区分（字面量优先于模板），
+     * 但 {@code counts} 不是数字，所以两者不会冲突。
+     */
+    @GetMapping("/counts")
+    @PreAuthorize("@perm.has('guard.alert.view')")
+    public Result<Map<String, Long>> counts() {
+        return Result.success(service.counts());
+    }
+
     @GetMapping("/{id}")
     @PreAuthorize("@perm.has('guard.alert.view')")
     public Result<Map<String, Object>> detail(@PathVariable long id) {
