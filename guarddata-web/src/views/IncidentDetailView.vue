@@ -32,7 +32,6 @@ import {
 } from '../api/verdict'
 import AsyncBlock from '../components/AsyncBlock.vue'
 import FindingCard from '../components/FindingCard.vue'
-import PageHeader from '../components/PageHeader.vue'
 import StatusBadge from '../components/StatusBadge.vue'
 
 const route = useRoute()
@@ -142,16 +141,58 @@ function issueOf(i: Incident): string {
 function anomalyTitle(a: Anomaly): string {
   return a.monitoringFailure ? '监控失效' : a.kind
 }
-</script>
 
+/**
+ * 概览四格：异常总数 / 最高严重度 / 覆盖指标 / 时间跨度。
+ *
+ * 与 iam-platform 的「用户」页同一结构（stats + table-card）：
+ * 先给四个能一眼读完的数字，再给明细表。
+ * 这四个数回答的是"这件事有多大"，而明细表回答"具体哪里"。
+ */
+const stats = computed(() => {
+  const d = detail.value
+  if (!d) return null
+  const order: Record<string, number> = { HIGH: 3, MEDIUM: 2, LOW: 1 }
+  let top = ''
+  let topRank = 0
+  for (const a of d.anomalies) {
+    const r = order[a.severity] ?? 0
+    if (r > topRank) { topRank = r; top = a.severity }
+  }
+  // 「覆盖指标」数的是不同的指标类型，不是异常条数：
+  // 三条同类型的异常说的是同一个问题
+  const kinds = new Set(d.anomalies.map((a) => a.kind))
+  return {
+    total: d.anomalies.length,
+    top: top || '—',
+    kinds: kinds.size,
+    span: durationOf(d),
+  }
+})
+</script>
 <template>
   <AsyncBlock :loading="loading" :error="error" @retry="load">
     <div v-if="detail">
-      <PageHeader
-        :title="issueOf(detail.incident)"
-        :description="`${detail.incident.tableName ?? `表 #${detail.incident.tableId}`} · 事件 #${detail.incident.id} · 起始 ${formatTime(detail.incident.fromTs)} · ${durationOf(detail)}`"
-      >
-        <template #actions>
+      <!--
+        页头：标题 + 副标题 + 右侧动作。
+        结构与 iam-platform 的「用户」页一致（page-head + 右侧主操作）——
+        两个管理台并排看时不该像两个系统。
+      -->
+      <header class="page-head">
+        <div class="page-head__text">
+          <h1 class="page-title">{{ issueOf(detail.incident) }}</h1>
+          <p class="sub">
+            <span class="crumb mono">{{ detail.incident.tableName ?? `表 #${detail.incident.tableId}` }}</span>
+            <span class="crumb-sep" aria-hidden="true">·</span>
+            <span class="mono">事件 #{{ detail.incident.id }}</span>
+            <span class="crumb-sep" aria-hidden="true">·</span>
+            <span>{{ formatTime(detail.incident.fromTs) }} 起</span>
+          </p>
+        </div>
+
+        <div class="page-head__actions">
+          <StatusBadge :style="severityStyle(detail.incident.severity)" />
+          <StatusBadge :style="incidentStyle(detail.incident.status)" />
           <button
             v-if="detail.incident.status === 'OPEN'"
             class="btn"
@@ -162,7 +203,7 @@ function anomalyTitle(a: Anomaly): string {
           </button>
           <button
             v-if="detail.incident.status !== 'RESOLVED' && detail.incident.status !== 'IGNORED'"
-            class="btn"
+            class="btn btn-primary"
             :disabled="busy"
             @click="doTransition('RESOLVE')"
           >
@@ -179,57 +220,142 @@ function anomalyTitle(a: Anomaly): string {
           <button class="btn btn-quiet" :disabled="busy" @click="falsePositive">
             这是误报
           </button>
-        </template>
-      </PageHeader>
+        </div>
+      </header>
 
-      <p v-if="notice" class="notice">{{ notice }}</p>
+      <p v-if="notice" class="note">{{ notice }}</p>
 
-      <!-- 事件概要：关键读数。严重度用左侧竖条表达，与列表页同一语言 -->
-      <div class="sev-strip" :class="`sev-strip--${detail.incident.severity}`" aria-hidden="true" />
-      <section class="readout" aria-label="事件概要">
-        <div class="readout__cell">
-          <span class="readout__label">严重度</span>
-          <StatusBadge :style="severityStyle(detail.incident.severity)" />
+      <!--
+        概览四格。与「用户」页的 stats 同构：先给四个能一眼读完的数字，
+        再给明细表。四格回答「这件事有多大」，明细表回答「具体哪里」。
+      -->
+      <div v-if="stats" class="stats">
+        <div class="stat">
+          <span class="stat-label">异常总数</span>
+          <b class="stat-value">{{ stats.total }}</b>
+          <span class="stat-meta">合并进本事件</span>
         </div>
-        <div class="readout__cell">
-          <span class="readout__label">状态</span>
-          <StatusBadge :style="incidentStyle(detail.incident.status)" />
-        </div>
-        <div class="readout__cell">
-          <span class="readout__label">异常数</span>
-          <span class="readout__value num">{{ detail.incident.anomalyCount }}</span>
-        </div>
-        <div class="readout__cell">
-          <span class="readout__label">时间窗</span>
-          <span class="readout__value num">
-            {{ formatTime(detail.incident.fromTs) }} → {{ formatTime(detail.incident.toTs) }}
+        <div class="stat">
+          <span class="stat-label">最高严重度</span>
+          <b class="stat-value">{{ stats.top }}</b>
+          <span class="stat-meta" :class="detail.incident.severity === 'HIGH' ? 'warn' : 'muted'">
+            决定告警优先级
           </span>
         </div>
+        <div class="stat">
+          <span class="stat-label">覆盖指标</span>
+          <b class="stat-value">{{ stats.kinds }}</b>
+          <span class="stat-meta muted">同类型只算一个</span>
+        </div>
+        <div class="stat">
+          <span class="stat-label">时间跨度</span>
+          <b class="stat-value stat-value--sm">{{ stats.span }}</b>
+          <span class="stat-meta muted">{{ formatTime(detail.incident.toTs) }} 止</span>
+        </div>
+      </div>
+
+      <!-- ── 异常明细：table-card + 表格，与「用户」页同构 ── -->
+      <section class="table-card" aria-labelledby="anom-heading">
+        <div class="toolbar">
+          <h2 id="anom-heading" class="card-title">异常明细</h2>
+          <span class="count">{{ detail.anomalies.length }} 条</span>
+        </div>
+
+        <div v-if="detail.anomalies.length === 0" class="note">
+          这条事件没有关联的异常记录。它可能是手工创建的，或异常记录已被清理。
+        </div>
+
+        <div v-else class="table-wrap">
+          <table class="data">
+            <thead>
+              <tr>
+                <th scope="col">指标</th>
+                <th scope="col">类型</th>
+                <th scope="col">严重度</th>
+                <th scope="col">当前值</th>
+                <th scope="col">基线</th>
+                <th scope="col">偏离</th>
+                <th scope="col">置信度</th>
+                <th scope="col">业务时间</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="a in detail.anomalies" :key="a.id">
+                <td data-label="指标">
+                  <div class="kind-cell">
+                    <span class="kind-mark" :class="`kind-mark--${a.severity}`" aria-hidden="true" />
+                    <b>{{ anomalyTitle(a) }}</b>
+                  </div>
+                </td>
+                <td data-label="类型">
+                  <span class="mono kind-code">{{ a.kind }}</span>
+                </td>
+                <td data-label="严重度">
+                  <StatusBadge :style="severityStyle(a.severity)" size="sm" dot />
+                </td>
+                <td data-label="当前值" class="num">{{ a.currentValue ?? '—' }}</td>
+                <td data-label="基线" class="num faint">{{ a.baselineCenter ?? '—' }}</td>
+                <td data-label="偏离" class="num">
+                  <span
+                    v-if="a.deviation != null"
+                    class="dev"
+                    :style="{ color: deviationColor(a.deviation) }"
+                  >{{ formatDeviation(a.deviation) }}</span>
+                  <span v-else class="dash">—</span>
+                </td>
+                <td data-label="置信度">
+                  <StatusBadge
+                    v-if="a.confidence"
+                    :style="confidenceStyle(a.confidence)"
+                    size="sm"
+                  />
+                  <span v-else class="dash">—</span>
+                </td>
+                <td data-label="业务时间" class="num faint">{{ formatTime(a.ts) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!--
+          判定依据折叠在表格下方，而不是塞进表格列：
+          它是长句，放进单元格会把列宽撑垮；而它只在排查时才需要看。
+        -->
+        <details v-if="detail.anomalies.some((a) => a.score != null)" class="card-details">
+          <summary>判定依据</summary>
+          <ul class="score-list">
+            <li v-for="a in detail.anomalies.filter((x) => x.score != null)" :key="a.id">
+              <b>{{ anomalyTitle(a) }}</b>
+              <span class="mono">{{ formatScore(a.score, a.scoreKind) }}</span>
+            </li>
+          </ul>
+        </details>
       </section>
 
-      <div class="columns">
-        <!-- 左：归因 -->
-        <section class="panel" aria-labelledby="attr-heading">
-          <div class="panel__head">
-            <h2 id="attr-heading" class="panel__title">归因</h2>
-            <StatusBadge
-              v-if="attribution"
-              :style="attributionStyle(attribution.status)"
-              size="sm"
-            />
-            <span class="panel__spacer" />
-            <button class="btn btn-quiet" :disabled="busy" @click="attribute">
-              {{ attribution ? '重新归因' : '开始归因' }}
-            </button>
-          </div>
+      <!-- ── 归因 ── -->
+      <section class="table-card" aria-labelledby="attr-heading">
+        <div class="toolbar">
+          <h2 id="attr-heading" class="card-title">归因</h2>
+          <StatusBadge
+            v-if="attribution"
+            :style="attributionStyle(attribution.status)"
+            size="sm"
+          />
+          <span v-if="attribution" class="count">耗时 {{ attribution.durationMs }}ms</span>
+          <span class="toolbar__spacer" />
+          <button class="btn btn-quiet btn-sm" :disabled="busy" @click="attribute">
+            {{ attribution ? '重新归因' : '开始归因' }}
+          </button>
+        </div>
 
-          <p v-if="!attribution" class="panel__empty">
+        <div class="attr-body">
+          <p v-if="!attribution" class="note">
             还没有归因结果。归因会查询业务库（每个维度两条聚合），
             所以不自动执行——点「开始归因」才会跑。
           </p>
 
           <template v-else>
-            <p v-if="attribution.stopReason" class="panel__stop">
+            <p v-if="attribution.stopReason" class="note note-warn">
               {{ attribution.stopReason }}
             </p>
 
@@ -237,72 +363,17 @@ function anomalyTitle(a: Anomaly): string {
               <FindingCard v-for="(f, i) in findings" :key="i" :finding="f" />
             </div>
 
-            <p v-else-if="attribution.status === 'NOT_APPLICABLE'" class="panel__empty">
+            <p v-else-if="attribution.status === 'NOT_APPLICABLE'" class="note">
               这类异常不做维度归因。{{ attribution.stopReason }}
             </p>
-            <p v-else-if="attribution.status === 'FAILED'" class="panel__empty panel__empty--bad">
+            <p v-else-if="attribution.status === 'FAILED'" class="note note-danger">
               归因本身出错了，原因：{{ attribution.stopReason }}。
               <strong>这不是「这类异常不需要归因」</strong>——是归因坏了，值得修。
             </p>
-            <p v-else class="panel__empty">没有产出可核对的事实。</p>
-
-            <p class="panel__meta">
-              耗时 {{ attribution.durationMs }}ms
-              <template v-if="attribution.planJson">
-                · <code>{{ attribution.planJson }}</code>
-              </template>
-            </p>
+            <p v-else class="note">没有产出可核对的事实。</p>
           </template>
-        </section>
-
-        <!-- 右：异常明细 -->
-        <section class="panel" aria-labelledby="anom-heading">
-          <div class="panel__head">
-            <h2 id="anom-heading" class="panel__title">异常明细</h2>
-            <span class="panel__count">{{ detail.anomalies.length }} 条</span>
-          </div>
-
-          <ul class="anomalies">
-            <li v-for="a in detail.anomalies" :key="a.id" class="anomaly">
-              <div class="anomaly__top">
-                <StatusBadge :style="severityStyle(a.severity)" size="sm" />
-                <span class="anomaly__kind">{{ anomalyTitle(a) }}</span>
-                <span class="anomaly__spacer" />
-                <span
-                  v-if="a.deviation != null"
-                  class="anomaly__dev num"
-                  :style="{ color: deviationColor(a.deviation) }"
-                >
-                  {{ formatDeviation(a.deviation) }}
-                </span>
-              </div>
-
-              <dl class="anomaly__facts">
-                <template v-if="a.currentValue != null">
-                  <dt>当前值</dt>
-                  <dd class="num">{{ a.currentValue }}</dd>
-                </template>
-                <template v-if="a.baselineCenter != null">
-                  <dt>基线</dt>
-                  <dd class="num">{{ a.baselineCenter }}</dd>
-                </template>
-                <template v-if="a.score != null">
-                  <dt>判定依据</dt>
-                  <dd class="num">{{ formatScore(a.score, a.scoreKind) }}</dd>
-                </template>
-                <template v-if="a.confidence">
-                  <dt>置信度</dt>
-                  <dd>
-                    <StatusBadge :style="confidenceStyle(a.confidence)" size="sm" />
-                  </dd>
-                </template>
-                <dt>业务时间</dt>
-                <dd class="num faint">{{ formatTime(a.ts) }}</dd>
-              </dl>
-            </li>
-          </ul>
-        </section>
-      </div>
+        </div>
+      </section>
 
       <p class="back-row">
         <RouterLink :to="{ name: 'incidents' }">← 返回事件列表</RouterLink>
@@ -312,217 +383,277 @@ function anomalyTitle(a: Anomaly): string {
 </template>
 
 <style scoped>
-/*
- * 严重度竖条：与列表页同一语言（明度差，不靠色相）。
- * 它贴在概要区左侧，让"这件事多严重"在进入页面第一眼就能读到，
- * 而不必去读右上角的徽标文字。
+/* ═══════════ 页头 ═══════════
+ * 与 iam-platform 的「用户」页同构：标题与副标题在左，动作为右。
+ * 动作按「频率 × 破坏性」排：解决（主操作）在前，忽略/误报在后。
  */
-.sev-strip {
-  width: 100%;
-  height: 3px;
-  margin-bottom: var(--space-4);
-  border-radius: 2px;
-  background: var(--line);
-}
-
-.sev-strip--FAIL,
-.sev-strip--HIGH,
-.sev-strip--CRITICAL {
-  background: var(--ink);
-}
-
-.sev-strip--WARN,
-.sev-strip--MEDIUM {
-  background: var(--line-strong);
-}
-
-.notice {
-  padding: var(--space-2) var(--space-3);
-  margin-bottom: var(--space-3);
-  background: var(--accent-soft);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  font-size: var(--text-sm);
-}
-
-/* 读数条：四格，用竖线分隔而不是卡片——保持仪表盘质感 */
-.readout {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
-  background: var(--surface);
-  margin-bottom: var(--space-4);
-  overflow: hidden;
-}
-
-.readout__cell {
-  padding: var(--space-3) var(--space-4);
-  border-right: 1px solid var(--line);
+.page-head {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;   /* 徽标不该被拉伸到整格宽 */
-  gap: 3px;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+  margin-bottom: var(--space-5);
+}
+
+.page-head__text {
   min-width: 0;
 }
 
-.readout__cell:last-child {
-  border-right: none;
+.page-title {
+  font-family: var(--font-display);
+  font-size: var(--text-2xl);
+  font-weight: 750;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
 }
 
-.readout__label {
-  font-size: var(--text-xs);
-  color: var(--ink-faint);
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
-}
-
-.readout__value {
-  font-size: var(--text-sm);
-  color: var(--ink);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.columns {
-  display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
-  gap: var(--space-4);
-  align-items: start;
-}
-
-@media (max-width: 900px) {
-  .columns {
-    grid-template-columns: 1fr;
-  }
-  .readout {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .readout__cell:nth-child(2) {
-    border-right: none;
-  }
-}
-
-.panel {
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
-  background: var(--surface);
-  padding: var(--space-4);
-}
-
-.panel__head {
+.sub {
   display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  margin-bottom: var(--space-3);
-}
-
-.panel__title {
-  font-size: var(--text-base);
-}
-
-.panel__spacer {
-  flex: 1;
-}
-
-.panel__count {
-  font-size: var(--text-sm);
-  color: var(--ink-faint);
-}
-
-.panel__empty {
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 7px;
+  margin-top: var(--space-2);
   font-size: var(--text-sm);
   color: var(--ink-soft);
-  padding: var(--space-3);
-  background: var(--surface-sunk);
+}
+
+/* 表名是一个「坐标」：等宽 + 浅底把它从句子中挑出来 */
+.crumb {
+  padding: 1px 7px;
   border-radius: var(--radius-sm);
-  line-height: 1.6;
+  background: var(--surface-sunk);
+  color: var(--ink);
 }
 
-.panel__empty--bad {
-  background: var(--fail-soft);
-  border: 1px solid var(--line-strong);
-  color: var(--fail);
-}
-
-.panel__stop {
-  font-size: var(--text-sm);
-  color: var(--warn);
-  margin-bottom: var(--space-2);
-}
-
-.panel__meta {
-  margin-top: var(--space-3);
-  font-size: var(--text-xs);
+.crumb-sep {
   color: var(--ink-faint);
-  word-break: break-all;
 }
 
-.findings {
+.page-head__actions {
   display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
-.anomalies {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
-.anomaly {
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  padding: var(--space-2) var(--space-3);
-}
-
-.anomaly__top {
-  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
+  flex: none;
 }
 
-.anomaly__kind {
-  font-size: var(--text-sm);
-  font-weight: 550;
+/* ── 概览四格 ── */
+.stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: var(--space-5);
+}
+
+@media (max-width: 780px) {
+  .stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.stat {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 16px 18px;
+  background: var(--surface);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
+}
+
+.stat-label {
+  font-size: 0.6875rem;
+  color: var(--ink-soft);
+}
+
+.stat-value {
   font-family: var(--font-mono);
+  font-size: 1.5rem;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
 }
 
-.anomaly__spacer {
-  flex: 1;
+/* 时间跨度可能很长（「3 天 4 小时」），降一档字号避免撑破格子 */
+.stat-value--sm {
+  font-size: 1.05rem;
+  line-height: 1.35;
 }
 
-.anomaly__dev {
-  font-size: var(--text-sm);
+.stat-meta {
+  font-size: 0.625rem;
+  color: var(--ink-faint);
+}
+
+.stat-meta.warn {
+  color: var(--ink);
   font-weight: 600;
 }
 
-.anomaly__facts {
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: 1px var(--space-3);
-  margin: var(--space-2) 0 0;
-  font-size: var(--text-xs);
-}
-
-.anomaly__facts dt {
+.stat-meta.muted {
   color: var(--ink-faint);
 }
 
-.anomaly__facts dd {
-  margin: 0;
+/* ── 卡片：表格与归因共用 ── */
+.table-card {
+  margin-bottom: var(--space-5);
+  background: var(--surface);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
 }
 
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 15px 18px;
+  border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
+}
 
+.card-title {
+  font-size: var(--text-sm);
+  font-weight: 650;
+  color: var(--ink);
+}
 
+.count {
+  font-size: var(--text-xs);
+  color: var(--ink-faint);
+  font-variant-numeric: tabular-nums;
+}
 
+.toolbar__spacer {
+  flex: 1;
+}
+
+.table-wrap {
+  overflow-x: auto;
+}
+
+.note {
+  padding: 14px 18px;
+}
+
+/* ── 异常明细表 ── */
+.kind-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 严重度标记：等宽小竖条，与列表页同一语言（明度差，不靠色相） */
+.kind-mark {
+  flex: none;
+  width: 2px;
+  height: 14px;
+  border-radius: 1px;
+  background: var(--line);
+}
+
+.kind-mark--HIGH,
+.kind-mark--CRITICAL {
+  background: var(--ink);
+}
+
+.kind-mark--MEDIUM {
+  background: var(--line-strong);
+}
+
+.kind-code {
+  font-size: 0.6875rem;
+  color: var(--ink-soft);
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunk);
+}
+
+.dev {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.dash {
+  font-size: 0.6875rem;
+  color: var(--ink-faint);
+}
+
+/* 判定依据折叠区 */
+.card-details {
+  border-top: 1px solid var(--line);
+}
+
+.card-details summary {
+  padding: 10px 18px;
+  font-size: var(--text-xs);
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+
+.card-details summary:hover {
+  color: var(--ink);
+}
+
+.score-list {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  padding: 0 18px 14px;
+  list-style: none;
+  font-size: var(--text-sm);
+}
+
+.score-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.score-list .mono {
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── 归因 ── */
+.attr-body {
+  padding: 16px 18px;
+}
+
+.attr-body .note {
+  padding: 0;
+}
+
+.findings {
+  display: grid;
+  gap: var(--space-3);
+}
 
 .back-row {
   margin-top: var(--space-5);
   font-size: var(--text-sm);
+}
+
+.back-row a {
+  color: var(--ink-soft);
+  text-decoration: none;
+}
+
+.back-row a:hover {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+@media (max-width: 720px) {
+  .page-head {
+    flex-direction: column;
+  }
+
+  .page-head__actions {
+    width: 100%;
+  }
 }
 </style>
