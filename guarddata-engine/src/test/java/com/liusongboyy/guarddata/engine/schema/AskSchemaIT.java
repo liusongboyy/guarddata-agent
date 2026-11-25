@@ -99,6 +99,7 @@ class AskSchemaIT {
         runScript(c, "03-incident-and-alert.sql");
         runScript(c, "04-attribution.sql");
         runScript(c, "05-es-index-pattern.sql");
+        runScript(c, "07-anomaly-unique.sql");
     }
 
     @Test

@@ -37,7 +37,7 @@ spring:
         registration:
           iam:
             # BFF 是机密客户端，走授权码 + PKCE
-            client-id: ${IAM_BFF_ID:guard-web-bff}
+            client-id: ${IAM_BFF_ID:guarddata-app}
             client-secret: ${IAM_BFF_SECRET:}
             client-authentication-method: client_secret_basic
             authorization-grant-type: authorization_code

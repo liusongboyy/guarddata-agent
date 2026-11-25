@@ -57,6 +57,26 @@ public interface IncidentMapper {
                 (#{checkId}, #{tableId}, #{runId}, #{ts}, #{detectedAt}, #{severity}, #{kind},
                  #{monitoringFailure}, #{currentValue}, #{baselineCenter}, #{deviation},
                  #{score}, #{scoreKind}, #{confidence})
+            -- **幂等。** 唯一键是 (check_id, ts, kind)。
+            --
+            -- 重跑检查（补跑历史分区、手工点「立即执行」）会重复判定同一个
+            -- 业务时间。没有这条时每次重跑都追加一行，库里堆出多条一模一样的
+            -- 异常，而事件里的「异常数」跟着虚高——实测连跑三次留下四条。
+            --
+            -- 重跑覆盖 run_id 与各项读数（它们是"这次算出来的"），
+            -- **不动 incident_id**：已经合并进事件的事实不该因为重跑而丢失，
+            -- 那会让事件的异常明细凭空变少。
+            ON DUPLICATE KEY UPDATE
+                run_id = VALUES(run_id),
+                detected_at = VALUES(detected_at),
+                severity = VALUES(severity),
+                monitoring_failure = VALUES(monitoring_failure),
+                current_value = VALUES(current_value),
+                baseline_center = VALUES(baseline_center),
+                deviation = VALUES(deviation),
+                score = VALUES(score),
+                score_kind = VALUES(score_kind),
+                confidence = VALUES(confidence)
             """)
     @Options(useGeneratedKeys = true, keyProperty = "id")
     int insertAnomaly(Map<String, Object> params);
