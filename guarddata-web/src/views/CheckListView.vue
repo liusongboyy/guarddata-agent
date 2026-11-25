@@ -24,9 +24,7 @@ import type { Check, GuardTable, RunResult } from '../api/types'
 import { formatTime, verdictStyle } from '../api/verdict'
 import AsyncBlock from '../components/AsyncBlock.vue'
 import CheckForm from '../components/CheckForm.vue'
-import PageHeader from '../components/PageHeader.vue'
 import Pagination from '../components/Pagination.vue'
-import SearchBar from '../components/SearchBar.vue'
 import StatusBadge from '../components/StatusBadge.vue'
 
 // ── 表清单 ──
@@ -273,6 +271,19 @@ function metricType(c: Check): string {
   }
 }
 
+/**
+ * 全部接入表上的检查总数。
+ *
+ * 用每张表的 {@code checkCount} 相加——那是后端一次查询里算好的，
+ * 不必再发请求。侧栏上已经显示了这个数，但那是**单表**的；
+ * 这块要说的是"整个监控铺开了多少"。
+ */
+const totalCheckCount = computed(
+  () => tables.value.reduce((sum, t) => sum + (t.checkCount ?? 0), 0))
+
+/** 本次会话里执行过的检查数（按 checkId 去重）。 */
+const runCount = computed(() => Object.keys(lastRuns.value).length)
+
 /** 表的显示名：优先中文注释，其次 label，最后物理名。 */
 function tableTitle(t: GuardTable): string {
   return t.label || t.comment || t.tableName
@@ -280,21 +291,57 @@ function tableTitle(t: GuardTable): string {
 </script>
 
 <template>
-  <PageHeader
-    title="检查"
-    description="每条检查是一个指标加一个判定方式。「立即执行」会真的查询一次业务库并产生指标点与判定——它不是保存，也不是连通性测试。"
-  >
-    <template #actions>
-      <button class="btn btn-quiet" type="button" @click="openCreate" :disabled="!selectedTable">
+  <!--
+    页头与 iam-platform 的「用户」页同构：标题与说明在左，动作在右。
+    「接入新表」是主操作（这一步才开始产生检查），所以用 btn-primary。
+  -->
+  <header class="page-head">
+    <div class="page-head__text">
+      <h1 class="page-title">检查</h1>
+      <p class="sub">
+        每条检查是一个指标加一个判定方式。「立即执行」会真的查询一次业务库
+        并产生指标点与判定——它不是保存，也不是连通性测试。
+      </p>
+    </div>
+    <div class="page-head__actions">
+      <button class="act" type="button" @click="openCreate" :disabled="!selectedTable">
         新增检查
       </button>
-      <RouterLink :to="{ name: 'onboard' }" class="btn btn-primary">
+      <RouterLink :to="{ name: 'onboard' }" class="act act-primary">
         接入新表
       </RouterLink>
-    </template>
-  </PageHeader>
+    </div>
+  </header>
 
   <p v-if="notice" class="note note-danger">{{ notice }}</p>
+
+  <!--
+    概览四格：与「用户」页的 stats 同构。
+    这四个数回答的是「监控铺开了多少、跑得怎么样」，
+    而右侧的检查卡片回答「具体这一条怎么判」。
+  -->
+  <div class="stats">
+    <div class="stat">
+      <span class="stat-label">接入的表</span>
+      <b class="stat-value">{{ tables.length }}</b>
+      <span class="stat-meta">{{ datasourceGroups.length }} 个数据源</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">检查总数</span>
+      <b class="stat-value">{{ totalCheckCount }}</b>
+      <span class="stat-meta">跨全部接入表</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">当前表检查</span>
+      <b class="stat-value">{{ checks.length }}</b>
+      <span class="stat-meta">{{ selectedTable ? tableTitle(selectedTable) : '未选择' }}</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">本次已执行</span>
+      <b class="stat-value">{{ runCount }}</b>
+      <span class="stat-meta muted">点「立即执行」后计数</span>
+    </div>
+  </div>
 
   <div class="layout">
     <!-- 左：表清单 -->
@@ -455,19 +502,50 @@ function tableTitle(t: GuardTable): string {
     <!-- 右：选中表的检查 -->
     <section class="check-panel" aria-labelledby="checks-heading">
       <template v-if="selectedTable">
-        <div class="check-panel__head">
-          <div>
-            <h2 id="checks-heading" class="check-panel__title">{{ tableTitle(selectedTable) }}</h2>
-            <p class="check-panel__meta mono">
+        <!--
+          检查区做成 table-card：标题、搜索、计数都在工具栏里，
+          与「用户」页的 table-card 同构。多张卡片平铺时，工具栏给了
+          它们一个共同的"表头"，而不是各自浮在空白里。
+        -->
+        <div class="check-card">
+          <div class="toolbar">
+            <h2 id="checks-heading" class="card-title">{{ tableTitle(selectedTable) }}</h2>
+            <span class="mono table-ref">
               {{ selectedTable.schemaName ? selectedTable.schemaName + '.' : ''
               }}{{ selectedTable.tableName }}
-              <template v-if="selectedTable.timeColumn">
-                · 时间列 <b>{{ selectedTable.timeColumn }}</b>
-              </template>
-              <template v-else>
-                · <span class="check-panel__warn">未声明时间列</span>
-              </template>
-            </p>
+            </span>
+            <template v-if="selectedTable.timeColumn">
+              <span class="toolbar-sep" aria-hidden="true">·</span>
+              <span class="toolbar-meta">时间列 <b class="mono">{{ selectedTable.timeColumn }}</b></span>
+            </template>
+            <template v-else>
+              <span class="toolbar-sep" aria-hidden="true">·</span>
+              <span class="toolbar-warn">未声明时间列</span>
+            </template>
+
+            <span class="toolbar__spacer" />
+
+            <label v-if="checks.length > 0" class="toolbar-search">
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5" />
+                <path d="m10.5 10.5 3 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+              </svg>
+              <input
+                v-model="query"
+                type="search"
+                placeholder="搜索检查名、列名、指标…"
+                aria-label="搜索检查"
+              />
+              <button
+                v-if="query"
+                type="button"
+                class="toolbar-search__clear"
+                aria-label="清空搜索"
+                @click="query = ''"
+              >×</button>
+            </label>
+
+            <span class="count">{{ filteredChecks.length }} / {{ checks.length }} 条</span>
           </div>
         </div>
 
@@ -479,13 +557,6 @@ function tableTitle(t: GuardTable): string {
           @cancel="formState = null"
         />
 
-        <SearchBar
-          v-if="checks.length > 0"
-          v-model="query"
-          placeholder="搜索检查名、列名、指标或口径…"
-          :filtered="filteredChecks.length"
-          :total="checks.length"
-        />
 
         <AsyncBlock
           :loading="checksLoading"
@@ -507,22 +578,17 @@ function tableTitle(t: GuardTable): string {
                 />
                 <span class="check-card__spacer" />
 
+                <!--
+                  与 iam-platform 表格操作列同一语汇：无边框文字按钮，
+                  悬停才出色。删除用 act-danger（悬停才显危险色）。
+                  「立即执行」稍有分量（加粗）——它是这张卡片的主操作，
+                  但它会真查业务库，所以不用实心按钮：那会让人以为
+                  点下去没有副作用。
+                -->
+                <button class="act" type="button" @click="openEdit(c)">编辑</button>
+                <button class="act act-danger" type="button" @click="removeCheck(c)">删除</button>
                 <button
-                  class="btn btn-quiet btn-sm"
-                  type="button"
-                  @click="openEdit(c)"
-                >
-                  编辑
-                </button>
-                <button
-                  class="btn btn-danger btn-sm"
-                  type="button"
-                  @click="removeCheck(c)"
-                >
-                  删除
-                </button>
-                <button
-                  class="btn btn-primary btn-sm"
+                  class="act act-run"
                   type="button"
                   :disabled="busyId === c.id || !c.enabled"
                   :title="c.enabled
@@ -629,6 +695,165 @@ function tableTitle(t: GuardTable): string {
 </template>
 
 <style scoped>
+/* ═══════════ 页头 ═══════════
+ * 与 iam-platform 的「用户」页同构：标题与说明在左，动作在右。
+ */
+.page-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+  margin-bottom: var(--space-5);
+}
+
+.page-head__text {
+  min-width: 0;
+}
+
+.page-title {
+  font-family: var(--font-display);
+  font-size: var(--text-2xl);
+  font-weight: 750;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+.sub {
+  max-width: 68ch;
+  margin-top: var(--space-2);
+  font-size: var(--text-sm);
+  line-height: 1.65;
+  color: var(--ink-soft);
+}
+
+.page-head__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+/*
+ * 动作按钮：与 iam-platform 表格操作列的 .act 同一语汇。
+ * 这一页的主内容是数据，带边框的按钮并排会让页头比内容还重。
+ */
+.act {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 11px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: var(--text-sm);
+  font-family: inherit;
+  font-weight: 550;
+  white-space: nowrap;
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out),
+    opacity var(--duration-fast) var(--ease-out);
+}
+
+.act:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+.act:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.act-primary {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+/* 卡片里的次主操作：字重略高，但仍无底色——它没有副作用 */
+.act-run {
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.act-danger {
+  color: var(--ink-soft);
+}
+
+.act-danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+  color: var(--danger-ink);
+}
+
+.act-primary:hover:not(:disabled) {
+  background: var(--ink);
+  color: var(--paper);
+  opacity: 0.86;
+}
+
+/* ── 概览四格 ── */
+.stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: var(--space-5);
+}
+
+@media (max-width: 780px) {
+  .stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.stat {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 16px 18px;
+  background: var(--surface);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
+}
+
+.stat-label {
+  font-size: 0.6875rem;
+  color: var(--ink-soft);
+}
+
+.stat-value {
+  font-family: var(--font-mono);
+  font-size: 1.5rem;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+.stat-meta {
+  font-size: 0.625rem;
+  color: var(--ink-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stat-meta.muted {
+  color: var(--ink-faint);
+}
+
+@media (max-width: 720px) {
+  .page-head {
+    flex-direction: column;
+  }
+
+  .page-head__actions {
+    width: 100%;
+  }
+}
+
 /*
  * 两栏比例。
  *
@@ -1019,6 +1244,123 @@ function tableTitle(t: GuardTable): string {
 .check-panel {
   /* 网格子项的默认 min-width 是 auto，内容宽时会撑破列宽 */
   min-width: 0;
+}
+
+/* ── 检查区的工具栏（与「用户」页的 table-card 同构） ── */
+.check-card {
+  margin-bottom: var(--space-3);
+  background: var(--surface);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  padding: 13px 16px;
+}
+
+.card-title {
+  font-size: var(--text-sm);
+  font-weight: 650;
+  color: var(--ink);
+}
+
+/* 物理表名是一个「坐标」：等宽 + 浅底，与详情页的 crumb 同一手法 */
+.table-ref {
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunk);
+  font-size: 0.6875rem;
+  color: var(--ink-soft);
+}
+
+.toolbar-sep {
+  color: var(--ink-faint);
+  font-size: 0.6875rem;
+}
+
+.toolbar-meta {
+  font-size: var(--text-xs);
+  color: var(--ink-soft);
+}
+
+.toolbar-warn {
+  font-size: var(--text-xs);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.toolbar__spacer {
+  flex: 1;
+}
+
+/* 工具栏内的紧凑搜索：高度 30px，与计数同居一行 */
+.toolbar-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 210px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunk);
+  transition: box-shadow var(--duration-fast) var(--ease-out);
+}
+
+.toolbar-search:focus-within {
+  box-shadow: var(--focus-ring);
+}
+
+.toolbar-search svg {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  color: var(--ink-faint);
+}
+
+.toolbar-search input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--text-xs);
+  font-family: inherit;
+  outline: none;
+}
+
+.toolbar-search input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.toolbar-search__clear {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-faint);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.toolbar-search__clear:hover {
+  color: var(--ink);
+}
+
+.count {
+  font-size: var(--text-xs);
+  color: var(--ink-faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .check-panel__head {
