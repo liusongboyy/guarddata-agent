@@ -333,10 +333,23 @@ public class IncidentService {
      * @param size   每页条数，clamp 到 1–200
      */
     public PageResult<IncidentRow> page(String status, int page, int size) {
+        return page(status, null, page, size);
+    }
+
+    /**
+     * 事件分页（带关键字）。
+     *
+     * <p>关键字在**服务端**过滤：前端只在当前页内过滤的话，搜到的永远只是
+     * 这 20 条，而用户以为搜的是全部；搜索结果与分页总数也对不上。
+     *
+     * @param keyword 表名 / 标题 / 事件编号 / 忽略原因，任意命中即可
+     */
+    public PageResult<IncidentRow> page(String status, String keyword, int page, int size) {
         int s = Math.clamp(size, 1, 200);
         int p = Math.max(page, 1);
-        long total = mapper.countIncidents(status);
-        List<IncidentRow> items = mapper.selectIncidents(status, s, (p - 1) * s);
+        String kw = keyword == null || keyword.isBlank() ? null : keyword.trim();
+        long total = mapper.countIncidents(status, kw);
+        List<IncidentRow> items = mapper.selectIncidents(status, kw, s, (p - 1) * s);
         return new PageResult<>(total, p, s, items);
     }
 
@@ -355,10 +368,10 @@ public class IncidentService {
      */
     public Map<String, Long> counts() {
         Map<String, Long> out = new LinkedHashMap<>();
-        long open = mapper.countIncidents(IncidentStatus.OPEN.name());
-        long acknowledged = mapper.countIncidents(IncidentStatus.ACKNOWLEDGED.name());
-        long resolved = mapper.countIncidents(IncidentStatus.RESOLVED.name());
-        long ignored = mapper.countIncidents(IncidentStatus.IGNORED.name());
+        long open = mapper.countIncidents(IncidentStatus.OPEN.name(), null);
+        long acknowledged = mapper.countIncidents(IncidentStatus.ACKNOWLEDGED.name(), null);
+        long resolved = mapper.countIncidents(IncidentStatus.RESOLVED.name(), null);
+        long ignored = mapper.countIncidents(IncidentStatus.IGNORED.name(), null);
         out.put("OPEN", open);
         out.put("ACKNOWLEDGED", acknowledged);
         out.put("RESOLVED", resolved);
@@ -369,7 +382,7 @@ public class IncidentService {
 
     /** 事件列表（不分页）。归因与测试用——它们按 id 取单条，不关心分页。 */
     public List<IncidentRow> list(String status, int limit) {
-        return mapper.selectIncidents(status, Math.clamp(limit, 1, 200), 0);
+        return mapper.selectIncidents(status, null, Math.clamp(limit, 1, 200), 0);
     }
 
     /** 事件详情（含异常）。 */

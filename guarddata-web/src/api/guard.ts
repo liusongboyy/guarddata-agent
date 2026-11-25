@@ -119,17 +119,21 @@ export const runCheck = (id: number, targetDay?: string) => {
 /**
  * 事件分页。
  *
- * @param status 状态筛选；null 表示全部
- * @param page   页码，从 1 开始
- * @param size   每页条数
+ * @param status  状态筛选；null 表示全部
+ * @param page    页码，从 1 开始
+ * @param size    每页条数
+ * @param keyword 关键字（表名 / 标题 / 编号 / 忽略原因）。**服务端过滤**，
+ *                所以搜索结果跨页有效，分页总数也是筛选后的。
  */
 export const listIncidents = (
   status: IncidentStatus | null,
   page = 1,
   size = 20,
+  keyword = '',
 ): Promise<Page<Incident>> => {
   const params = new URLSearchParams()
   if (status) params.set('status', status)
+  if (keyword.trim()) params.set('keyword', keyword.trim())
   params.set('page', String(page))
   params.set('size', String(size))
   return get<Page<Incident>>(`${BASE}/incidents?${params}`)

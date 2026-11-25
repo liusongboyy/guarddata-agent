@@ -204,6 +204,7 @@ public interface IncidentMapper {
      * 顺序不稳定**——用户翻页时会看到重复或漏掉的行。
      */
     @Select("""
+            <script>
             SELECT i.id, i.table_id AS tableId,
                    COALESCE(t.label, t.table_name) AS tableName,
                    i.severity, i.status, i.from_ts AS fromTs, i.to_ts AS toTs,
@@ -214,19 +215,51 @@ public interface IncidentMapper {
             -- 表名是处置起点。一次 JOIN 换掉前端的 N+1 次查询
             LEFT JOIN gd_table t ON t.id = i.table_id
             WHERE (#{status} IS NULL OR i.status = #{status})
+              -- 关键字搜索：**在服务端做**。
+              --
+              -- 前端在"当前页内"过滤是另一种语义——搜到的永远只是这 20 条，
+              -- 而用户以为搜的是全部。跨页的搜索结果与分页总数也对不上。
+              --
+              -- 覆盖四类人真的会输入的东西：
+              --   表名（最常见的起点）、标题、事件编号、忽略原因
+              <if test="keyword != null and keyword != ''">
+                AND (
+                  t.table_name LIKE CONCAT('%', #{keyword}, '%')
+                  OR t.label LIKE CONCAT('%', #{keyword}, '%')
+                  OR i.title LIKE CONCAT('%', #{keyword}, '%')
+                  OR i.ignore_reason LIKE CONCAT('%', #{keyword}, '%')
+                  OR CAST(i.id AS CHAR) = #{keyword}
+                )
+              </if>
             ORDER BY i.from_ts DESC, i.id DESC
             LIMIT #{limit} OFFSET #{offset}
+            </script>
             """)
     List<IncidentRow> selectIncidents(@Param("status") String status,
+                                     @Param("keyword") String keyword,
                                      @Param("limit") int limit,
                                      @Param("offset") int offset);
 
     /** 总数。分页要它算页数，与上面的查询共用同一条件。 */
     @Select("""
-            SELECT COUNT(*) FROM gd_incident
-            WHERE (#{status} IS NULL OR status = #{status})
+            <script>
+            SELECT COUNT(*)
+            FROM gd_incident i
+            LEFT JOIN gd_table t ON t.id = i.table_id
+            WHERE (#{status} IS NULL OR i.status = #{status})
+              <if test="keyword != null and keyword != ''">
+                AND (
+                  t.table_name LIKE CONCAT('%', #{keyword}, '%')
+                  OR t.label LIKE CONCAT('%', #{keyword}, '%')
+                  OR i.title LIKE CONCAT('%', #{keyword}, '%')
+                  OR i.ignore_reason LIKE CONCAT('%', #{keyword}, '%')
+                  OR CAST(i.id AS CHAR) = #{keyword}
+                )
+              </if>
+            </script>
             """)
-    long countIncidents(@Param("status") String status);
+    long countIncidents(@Param("status") String status,
+                        @Param("keyword") String keyword);
 
     // ── 反馈 ──
 

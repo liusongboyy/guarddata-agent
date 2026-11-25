@@ -37,7 +37,7 @@
  * 其余无条。这与整站"层级靠明度差不靠色相"的原则一致，
  * 也让色觉障碍者能读——这条在整站单色时反而更容易做到。
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { getIncidentCounts, listIncidents } from '../api/guard'
 import type { Incident, IncidentStatus, Page } from '../api/types'
@@ -55,6 +55,31 @@ const loading = ref(true)
 const error = ref<unknown>(null)
 const statusFilter = ref<IncidentStatus | null>('OPEN')
 const page = ref(1)
+
+/**
+ * 关键字。**服务端过滤**——在服务端做是因为"搜的是全部"才符合直觉：
+ * 前端只过滤当前页的话，搜到的永远只是这 20 条，而用户以为搜的是全部，
+ * 分页总数也会与搜索结果对不上。
+ *
+ * 输入防抖 300ms：每敲一个字就发请求会让列表在输入过程中反复闪，
+ * 而这段时间用户根本还没输完。
+ */
+const keyword = ref('')
+const keywordApplied = ref('')
+let debounceTimer: ReturnType<typeof setTimeout> | null = null
+
+watch(keyword, (v) => {
+  if (debounceTimer) clearTimeout(debounceTimer)
+  debounceTimer = setTimeout(() => {
+    keywordApplied.value = v.trim()
+    page.value = 1
+    void load()
+  }, 300)
+})
+
+onBeforeUnmount(() => {
+  if (debounceTimer) clearTimeout(debounceTimer)
+})
 
 const PAGE_SIZE = 20
 
@@ -83,7 +108,7 @@ async function load() {
   error.value = null
   try {
     const [p, c] = await Promise.all([
-      listIncidents(statusFilter.value, page.value, PAGE_SIZE),
+      listIncidents(statusFilter.value, page.value, PAGE_SIZE, keywordApplied.value),
       getIncidentCounts(),
     ])
     pageData.value = p
@@ -99,6 +124,10 @@ async function load() {
 function pick(status: IncidentStatus | null) {
   statusFilter.value = statusFilter.value === status ? null : status
   page.value = 1
+  // 切状态时清空搜索：旧词在新状态里大概率无意义，留着会让人以为"没结果"
+  keyword.value = ''
+  keywordApplied.value = ''
+  if (debounceTimer) clearTimeout(debounceTimer)
   void load()
 }
 
@@ -176,6 +205,41 @@ function open(id: number) {
       </button>
     </div>
 
+    <!--
+      搜索：服务端过滤，跨页有效。
+      放在概览之下、列表之上——它筛的是"当前这一批"，不是全局总量，
+      所以不该出现在概览里（那会让人以为概览数字也在跟着变）。
+    -->
+    <div class="search-row">
+      <label class="search">
+        <svg class="search__icon" viewBox="0 0 16 16" aria-hidden="true">
+          <circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5" />
+          <path d="m10.5 10.5 3 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+        </svg>
+        <input
+          v-model="keyword"
+          class="search__input"
+          type="search"
+          placeholder="搜索表名、标题、事件编号或忽略原因…"
+          aria-label="搜索事件"
+        />
+        <button
+          v-if="keyword"
+          type="button"
+          class="search__clear"
+          aria-label="清空搜索"
+          @click="keyword = ''"
+        >
+          ×
+        </button>
+      </label>
+
+      <!-- 有搜索词时把"筛出多少"说清楚，否则分页数字变化会显得莫名其妙 -->
+      <span v-if="keywordApplied" class="search-row__hint">
+        找到 <b class="mono">{{ total }}</b> 条
+      </span>
+    </div>
+
     <!-- ── 任务区：待处理 / 处理中 ── -->
     <section v-if="isTaskView" class="zone" aria-labelledby="zone-task">
       <h2 id="zone-task" class="zone__title">
@@ -209,6 +273,14 @@ function open(id: number) {
           </button>
         </li>
       </ul>
+
+      <div v-else-if="!loading && keywordApplied" class="empty">
+        <p class="empty__title">没有匹配「{{ keywordApplied }}」的事件</p>
+        <p class="empty__hint">
+          <button type="button" class="empty__link" @click="keyword = ''">清空搜索</button>
+          可以看到当前筛选下的全部事件。
+        </p>
+      </div>
 
       <div v-else-if="!loading" class="empty">
         <p class="empty__title">没有待处理的事件</p>
@@ -250,6 +322,14 @@ function open(id: number) {
           </button>
         </li>
       </ul>
+
+      <div v-else-if="!loading && keywordApplied" class="empty">
+        <p class="empty__title">没有匹配「{{ keywordApplied }}」的事件</p>
+        <p class="empty__hint">
+          <button type="button" class="empty__link" @click="keyword = ''">清空搜索</button>
+          可以看到这个归档下的全部事件。
+        </p>
+      </div>
 
       <div v-else-if="!loading" class="empty">
         <p class="empty__title">这个归档下没有事件</p>
@@ -342,6 +422,97 @@ function open(id: number) {
 
 .stat--task.stat--zero .stat__num {
   font-weight: 700;
+}
+
+/* ── 搜索 ── */
+.search-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+
+.search {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  transition:
+    border-color var(--duration-fast) var(--ease-out),
+    box-shadow var(--duration-fast) var(--ease-out);
+}
+
+.search:focus-within {
+  border-color: var(--ink);
+  box-shadow: var(--focus-ring);
+}
+
+.search__icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--ink-faint);
+}
+
+.search__input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--text-sm);
+  font-family: inherit;
+  outline: none;
+}
+
+.search__input::placeholder {
+  color: var(--ink-faint);
+}
+
+/* 去掉浏览器自带的清除按钮：我们有自己的 ×，两个并存会挤 */
+.search__input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.search__clear {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-faint);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.search__clear:hover {
+  color: var(--ink);
+  background: var(--surface-sunk);
+}
+
+.search-row__hint {
+  flex: none;
+  font-size: var(--text-sm);
+  color: var(--ink-soft);
+}
+
+.empty__link {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  font-size: inherit;
 }
 
 /* ── 分区 ── */

@@ -113,11 +113,6 @@ const pagedTables = computed<GuardTable[]>(() => {
 watch(tableQuery, () => { tablePage.value = 1 })
 watch(datasourceFilter, () => { tablePage.value = 1 })
 
-/** 点击数据源标签：再点一次取消筛选（回到全部）。 */
-function pickDatasource(id: number) {
-  datasourceFilter.value = datasourceFilter.value === id ? null : id
-}
-
 // ── 检查列表的搜索与分页 ──
 const query = ref('')
 const page = ref(1)
@@ -345,34 +340,32 @@ function tableTitle(t: GuardTable): string {
         </label>
 
         <!--
-          数据源筛选：横向可滚动的标签带。
-          多个库时它是"先选库再选表"的第一步；只有一个库时整条隐藏
-          （一个选项的筛选器只是噪音）。
+          数据源下拉筛选。
+          
+          之前是横向标签带，但库多时会挤成一行要横滚，而"筛选"是一个
+          **离散选择**——下拉最贴合这个语义，也天然容纳长库名。
+          只有一个库时整条隐藏（一个选项的筛选器只是噪音）。
         -->
-        <div v-if="datasourceGroups.length > 1" class="ds-filter" role="group" aria-label="按数据源筛选">
-          <button
-            type="button"
-            class="ds-chip"
-            :class="{ 'ds-chip--on': datasourceFilter === null }"
-            :aria-pressed="datasourceFilter === null"
-            @click="datasourceFilter = null"
+        <div v-if="datasourceGroups.length > 1" class="ds-select-wrap">
+          <svg class="ds-select__icon" viewBox="0 0 16 16" aria-hidden="true">
+            <ellipse cx="8" cy="4" rx="5.5" ry="2.2" fill="none" stroke="currentColor" stroke-width="1.4" />
+            <path d="M2.5 4v8c0 1.2 2.5 2.2 5.5 2.2s5.5-1 5.5-2.2V4"
+                  fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+          </svg>
+          <select
+            v-model="datasourceFilter"
+            class="ds-select"
+            aria-label="按数据库筛选"
           >
-            全部
-            <span class="ds-chip__n mono">{{ tables.length }}</span>
-          </button>
-          <button
-            v-for="g in datasourceGroups"
-            :key="g.id"
-            type="button"
-            class="ds-chip"
-            :class="{ 'ds-chip--on': datasourceFilter === g.id }"
-            :aria-pressed="datasourceFilter === g.id"
-            :title="g.type ? `${g.name} · ${g.type}` : g.name"
-            @click="pickDatasource(g.id)"
-          >
-            <span class="ds-chip__name">{{ g.name }}</span>
-            <span class="ds-chip__n mono">{{ g.count }}</span>
-          </button>
+            <option :value="null">全部数据库（{{ tables.length }} 张表）</option>
+            <option v-for="g in datasourceGroups" :key="g.id" :value="g.id">
+              {{ g.name }}{{ g.type ? ` · ${g.type}` : '' }}（{{ g.count }} 张）
+            </option>
+          </select>
+          <svg class="ds-select__caret" viewBox="0 0 12 12" aria-hidden="true">
+            <path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor"
+                  stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
         </div>
 
         <ul v-if="filteredTables.length > 0" class="tables__list">
@@ -829,59 +822,65 @@ function tableTitle(t: GuardTable): string {
   overflow-y: auto;
 }
 
-/* ── 数据源筛选标签 ── */
-.ds-filter {
+/* ── 数据源下拉筛选 ── */
+.ds-select-wrap {
+  position: relative;
   display: flex;
-  gap: 4px;
-  padding: 0 var(--space-2) var(--space-2);
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.ds-filter::-webkit-scrollbar {
-  display: none;
-}
-
-.ds-chip {
-  display: inline-flex;
   align-items: center;
-  gap: 5px;
-  flex: none;
-  max-width: 200px;
-  padding: 4px 9px;
+  margin: var(--space-2) var(--space-2) 0;
+}
+
+.ds-select__icon {
+  position: absolute;
+  left: 9px;
+  width: 13px;
+  height: 13px;
+  color: var(--ink-faint);
+  pointer-events: none;
+}
+
+/*
+ * 原生 select 保留（键盘、读屏、移动端的原生选择器都免费），
+ * 只去掉系统外观再自己画图标与箭头。
+ * 用 appearance: none 是唯一可靠的方式：各浏览器对 select 的
+ * 默认样式覆盖方式不一致，只改 border/background 会留下系统箭头。
+ */
+.ds-select {
+  width: 100%;
+  height: 32px;
+  padding: 0 26px 0 28px;
   border: 1px solid var(--line);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-sm);
   background: var(--surface);
-  color: var(--ink-soft);
-  font-size: var(--text-xs);
-  cursor: pointer;
-  transition:
-    background-color var(--duration-fast) var(--ease-out),
-    border-color var(--duration-fast) var(--ease-out),
-    color var(--duration-fast) var(--ease-out);
-}
-
-.ds-chip:hover {
-  border-color: var(--line-strong);
   color: var(--ink);
-}
-
-/* 选中态用近黑实心：与主按钮同一语言，不引入新颜色 */
-.ds-chip--on {
-  background: var(--ink);
-  border-color: var(--ink);
-  color: var(--paper);
-}
-
-.ds-chip__name {
-  overflow: hidden;
+  font-size: var(--text-sm);
+  font-family: inherit;
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
   text-overflow: ellipsis;
-  white-space: nowrap;
+  transition:
+    border-color var(--duration-fast) var(--ease-out),
+    box-shadow var(--duration-fast) var(--ease-out);
 }
 
-.ds-chip__n {
-  font-size: 0.6875rem;
-  opacity: 0.72;
+.ds-select:hover {
+  border-color: var(--line-strong);
+}
+
+.ds-select:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+  border-color: var(--ink);
+}
+
+.ds-select__caret {
+  position: absolute;
+  right: 9px;
+  width: 12px;
+  height: 12px;
+  color: var(--ink-faint);
+  pointer-events: none;
 }
 
 /* 行容器：相对定位，让移除按钮浮在右上 */

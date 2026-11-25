@@ -68,9 +68,10 @@ public class IncidentController {
     @PreAuthorize("@perm.has('guard.alert.view')")
     public Result<PageResult<IncidentRow>> list(
             @RequestParam(required = false) String status,
+            @RequestParam(required = false) String keyword,
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "20") int size) {
-        return Result.success(service.page(status, page, size));
+        return Result.success(service.page(status, keyword, page, size));
     }
 
     /**
