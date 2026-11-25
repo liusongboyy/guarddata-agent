@@ -46,7 +46,32 @@ const lastRuns = ref<Record<number, RunResult>>({})
 /** 表单状态：null=不显示；'new'=新建；Check=编辑 */
 const formState = ref<'new' | Check | null>(null)
 
-// ── 搜索与分页 ──
+// ── 表清单的搜索与分页 ──
+//
+// 与右侧的检查列表**各自独立**：两个搜索框共用一份状态会让"我搜的是表还是检查"
+// 变成要靠上下文猜的事，而猜错的表现是"搜了没结果"。
+const tableQuery = ref('')
+const tablePage = ref(1)
+const TABLE_PAGE_SIZE = 8
+
+const filteredTables = computed<GuardTable[]>(() => {
+  const q = tableQuery.value.trim().toLowerCase()
+  if (!q) return tables.value
+  return tables.value.filter((t) =>
+    tableTitle(t).toLowerCase().includes(q)
+    || t.tableName.toLowerCase().includes(q)
+    || (t.schemaName ?? '').toLowerCase().includes(q))
+})
+
+const pagedTables = computed<GuardTable[]>(() => {
+  const start = (tablePage.value - 1) * TABLE_PAGE_SIZE
+  return filteredTables.value.slice(start, start + TABLE_PAGE_SIZE)
+})
+
+// 搜索变化回第一页：留在第 3 页而结果只有 1 页时会显示空白
+watch(tableQuery, () => { tablePage.value = 1 })
+
+// ── 检查列表的搜索与分页 ──
 const query = ref('')
 const page = ref(1)
 const PAGE_SIZE = 10
@@ -205,12 +230,46 @@ function tableTitle(t: GuardTable): string {
     <aside class="tables" aria-labelledby="tables-heading">
       <div class="tables__head">
         <h2 id="tables-heading" class="tables__title">接入的表</h2>
-        <span class="tables__count mono">{{ tables.length }}</span>
+        <!--
+          搜索时显示「筛出 / 总数」而不是只显示筛出的数：
+          只显示"3"会让人以为表少了，而它其实是"从 20 张里筛出 3 张"
+        -->
+        <span class="tables__count mono">
+          {{ tableQuery && filteredTables.length !== tables.length
+            ? `${filteredTables.length} / ${tables.length}` : tables.length }}
+        </span>
       </div>
 
       <AsyncBlock :loading="tablesLoading" :error="tablesError" @retry="loadTables">
-        <ul v-if="tables.length > 0" class="tables__list">
-          <li v-for="t in tables" :key="t.id">
+        <!--
+          表一多就翻不动：20 张表时侧栏要滚很久，而"找那张订单表"是每天都做的事。
+          搜索框放在列表正上方，与右侧检查列表的搜索同一位置语义。
+        -->
+        <label v-if="tables.length > 1" class="tables__search">
+          <svg class="tables__search-icon" viewBox="0 0 16 16" aria-hidden="true">
+            <circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5" />
+            <path d="m10.5 10.5 3 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+          </svg>
+          <input
+            v-model="tableQuery"
+            class="tables__search-input"
+            type="search"
+            placeholder="搜索表名或库名…"
+            aria-label="搜索接入的表"
+          />
+          <button
+            v-if="tableQuery"
+            type="button"
+            class="tables__search-clear"
+            aria-label="清空搜索"
+            @click="tableQuery = ''"
+          >
+            ×
+          </button>
+        </label>
+
+        <ul v-if="filteredTables.length > 0" class="tables__list">
+          <li v-for="t in pagedTables" :key="t.id">
             <button
               type="button"
               class="table-item"
@@ -233,14 +292,38 @@ function tableTitle(t: GuardTable): string {
           </li>
         </ul>
 
+        <!-- 有表但搜不出来：说清是搜索没命中，而不是"没有表" -->
+        <div v-else-if="tables.length > 0" class="tables__empty">
+          <p>没有匹配「{{ tableQuery }}」的表</p>
+          <p class="tables__empty-hint">
+            <button type="button" class="tables__link" @click="tableQuery = ''">
+              清空搜索
+            </button>
+            可以看到全部 {{ tables.length }} 张。
+          </p>
+        </div>
+
         <div v-else class="tables__empty">
           <p>还没有接入的表</p>
           <p class="tables__empty-hint">
-            表接入向导在下一个版本提供。当前需要通过 SQL 建好
-            <code>gd_table</code> 与 <code>gd_check</code>。
+            用「接入新表」把库里的表接进来，系统会先画像再推荐检查。
           </p>
+          <RouterLink :to="{ name: 'onboard' }" class="btn btn-primary btn-sm">
+            去接入
+          </RouterLink>
         </div>
       </AsyncBlock>
+
+      <div v-if="filteredTables.length > TABLE_PAGE_SIZE" class="tables__pager">
+        <Pagination
+          compact
+          :page="tablePage"
+          :size="TABLE_PAGE_SIZE"
+          :total="filteredTables.length"
+          :disabled="tablesLoading"
+          @update:page="(p) => (tablePage = p)"
+        />
+      </div>
     </aside>
 
     <!-- 右：选中表的检查 -->
@@ -515,12 +598,97 @@ function tableTitle(t: GuardTable): string {
   color: var(--ink-faint);
 }
 
+/*
+ * 表清单的搜索框。
+ *
+ * 侧栏比右侧窄，用的是紧凑版：高度 32px、图标小一号、无外描边
+ * （用底色区分，与顶栏导航的分段控件同一手法）。
+ */
+.tables__search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: var(--space-2) var(--space-2) 0;
+  padding: 0 8px;
+  height: 32px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunk);
+  transition: box-shadow var(--duration-fast) var(--ease-out);
+}
+
+.tables__search:focus-within {
+  box-shadow: var(--focus-ring);
+}
+
+.tables__search-icon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  color: var(--ink-faint);
+}
+
+.tables__search-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--text-sm);
+  outline: none;
+}
+
+.tables__search-input::placeholder {
+  color: var(--ink-faint);
+}
+
+/* 去掉浏览器自带的清除按钮：我们有自己的 ×，两个并存会挤 */
+.tables__search-input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.tables__search-clear {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-faint);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.tables__search-clear:hover {
+  color: var(--ink);
+  background: var(--line);
+}
+
 .tables__list {
   list-style: none;
   margin: 0;
   padding: var(--space-2);
-  max-height: calc(100dvh - 260px);
+  max-height: calc(100dvh - 300px);
   overflow-y: auto;
+}
+
+/* 分页是列表的附属：细上边线让它与列表分开，但不抢视线 */
+.tables__pager {
+  margin-top: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--line);
+}
+
+.tables__link {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  font-size: inherit;
 }
 
 .table-item {

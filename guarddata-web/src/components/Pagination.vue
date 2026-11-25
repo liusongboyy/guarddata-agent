@@ -21,6 +21,13 @@ const props = defineProps<{
   total: number
   /** 加载中时禁用所有按钮，避免连点触发多次请求 */
   disabled?: boolean
+  /**
+   * 紧凑模式：去掉「共 N 条」。
+   *
+   * 用在窄容器里（如检查页左侧的表清单侧栏）。那里的总数已经由
+   * 列表头部的计数表达，再显示一次只会把页码挤到换行。
+   */
+  compact?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -58,8 +65,8 @@ function go(p: number) {
 </script>
 
 <template>
-  <nav v-if="total > 0" class="pager" aria-label="分页">
-    <span class="pager__summary">
+  <nav v-if="total > 0" class="pager" :class="{ 'pager--compact': compact }" aria-label="分页">
+    <span v-if="!compact" class="pager__summary">
       共 <span class="num">{{ total }}</span> 条
     </span>
 
@@ -115,6 +122,11 @@ function go(p: number) {
 
 .pager__summary {
   color: var(--ink-faint);
+}
+
+/* 紧凑模式：页码靠左，不需要中间的弹性间隙 */
+.pager--compact .pager__spacer {
+  display: none;
 }
 
 .pager__spacer {
