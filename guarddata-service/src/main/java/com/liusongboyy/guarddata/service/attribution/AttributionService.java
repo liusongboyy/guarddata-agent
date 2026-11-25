@@ -1,7 +1,9 @@
 package com.liusongboyy.guarddata.service.attribution;
 
 import com.liusongboyy.guarddata.common.core.exception.BusinessException;
+import com.liusongboyy.guarddata.engine.attribution.Adtributor;
 import com.liusongboyy.guarddata.engine.attribution.AttributionEngine;
+import com.liusongboyy.guarddata.engine.attribution.Selection;
 import com.liusongboyy.guarddata.engine.attribution.AttributionPlan;
 import com.liusongboyy.guarddata.engine.attribution.AttributionResult;
 import com.liusongboyy.guarddata.engine.attribution.AttributionStatus;
@@ -26,6 +28,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -68,17 +71,20 @@ public class AttributionService implements com.liusongboyy.guarddata.service.inc
     private final CheckMapper checkMapper;
     private final DatasourceMapper datasourceMapper;
     private final QueryExecutor executor;
+    private final com.liusongboyy.guarddata.service.check.MetricPointMapper points;
 
     public AttributionService(IncidentMapper incidentMapper, AttributionMapper mapper,
                               TableMapper tableMapper, CheckMapper checkMapper,
                               DatasourceMapper datasourceMapper, @org.springframework.beans.factory.annotation.Qualifier("engineQueryExecutor")
-            QueryExecutor executor) {
+            QueryExecutor executor,
+                              com.liusongboyy.guarddata.service.check.MetricPointMapper points) {
         this.incidentMapper = incidentMapper;
         this.mapper = mapper;
         this.tableMapper = tableMapper;
         this.checkMapper = checkMapper;
         this.datasourceMapper = datasourceMapper;
         this.executor = executor;
+        this.points = points;
     }
 
     /**
@@ -164,13 +170,30 @@ public class AttributionService implements com.liusongboyy.guarddata.service.inc
             log.warn("归因取数失败 incidentId={}：{}", incidentId, e.getMessage());
         }
 
+        // ---- L3 的两块输入（可选，取不到不影响 L1/L2）----
+        com.liusongboyy.guarddata.engine.attribution.CrossDrill.Input crossDrill = null;
+        List<com.liusongboyy.guarddata.engine.attribution.OnsetFinder.Point> onsetSeries = null;
+
+        try {
+            crossDrill = buildCrossDrill(primary, check, table, renderer, dims, slices);
+        } catch (RuntimeException e) {
+            // 交叉下钻失败不该拖垮已有结论：L1/L2 的 findings 仍然有效
+            log.warn("交叉下钻取数失败 incidentId={}：{}", incidentId, firstLine(e.getMessage()));
+        }
+        try {
+            onsetSeries = loadOnsetSeries(primary);
+        } catch (RuntimeException e) {
+            log.warn("起始时间定位取数失败 incidentId={}：{}", incidentId,
+                    firstLine(e.getMessage()));
+        }
+
         // ---- 算结论 ----
         AttributionResult result;
         if (fetchFailure != null && slices.isEmpty() && !dims.isEmpty()) {
             // 有维度但一条都没取到：这是"坏了"，不是"不适用"
             result = AttributionResult.failed("归因取数失败：" + fetchFailure);
         } else {
-            result = AttributionEngine.attribute(plan, slices);
+            result = AttributionEngine.attribute(plan, slices, crossDrill, onsetSeries);
         }
 
         // ---- 落库 ----
@@ -258,6 +281,166 @@ public class AttributionService implements com.liusongboyy.guarddata.service.inc
                         String.valueOf(m.get("columnName")),
                         ((Number) m.get("cardinality")).longValue()))
                 .toList();
+    }
+
+    /**
+     * 组装交叉下钻的输入。
+     *
+     * <h2>为什么要有它</h2>
+     *
+     * <p>L2 说「华东 解释了 82%」，而处置的人下一步一定问「华东的什么？」。
+     * 不回答这个，归因就停在了一个**人还要再查一步**的位置——
+     * 而那一步完全可以自动做。
+     *
+     * <h2>怎么做</h2>
+     *
+     * <p>取 L2 **最优维度**选出的首个切片，在它内部按**第二个维度**再跑
+     * 两期分布。两个关键约束：
+     *
+     * <ul>
+     *   <li>只用 L2 真正选出切片的那个维度（没有选中切片就没有可交叉的对象）</li>
+     *   <li>子维度排除父维度本身，优先基数小的（基数大拆完样本不足）</li>
+     * </ul>
+     *
+     * @return 无法交叉时返回 null，让 engine 跳过 L3（而不是造一个空输入）
+     */
+    private com.liusongboyy.guarddata.engine.attribution.CrossDrill.Input buildCrossDrill(
+            AnomalyRow primary, CheckRow check, TableRow table, MetricSqlRenderer renderer,
+            List<AttributionPlan.DimensionRef> dims,
+            List<AttributionPlan.DimensionSlices> slices) {
+
+        if (slices.isEmpty()) {
+            return null;
+        }
+
+        // 找 L2 真正选出切片的那一个维度（explained 的）
+        AttributionPlan.DimensionSlices best = null;
+        for (AttributionPlan.DimensionSlices slice : slices) {
+            Selection sel = Adtributor.select(slice.base(), slice.current(),
+                    Adtributor.DEFAULT_THRESHOLD);
+            if (sel.explained() && !sel.values().isEmpty()) {
+                best = slice;
+                break;
+            }
+        }
+        if (best == null) {
+            return null;   // L2 没选出具体切片，无可交叉
+        }
+
+        // 重新算一次拿选中的取值集合
+        Selection sel = Adtributor.select(best.base(), best.current(),
+                Adtributor.DEFAULT_THRESHOLD);
+        List<String> parentValues = sel.values().stream()
+                .map(com.liusongboyy.guarddata.engine.attribution.AttributedValue::value)
+                .toList();
+        if (parentValues.isEmpty()) {
+            return null;
+        }
+
+        var child = com.liusongboyy.guarddata.engine.attribution.CrossDrill
+                .pickChild(best.dimension(), dims);
+        if (child.isEmpty()) {
+            return null;
+        }
+
+        LocalDate day = primary.ts().toLocalDate();
+        LocalDate baselineDay = day.minusWeeks(1);
+
+        // 父切片内部的分布：按 child 维度 GROUP BY，但**限定在 parentValues 内**
+        Map<String, Double> base = distributionWithin(table.datasourceId(), renderer, table,
+                best.dimension(), parentValues, child.get().column(), baselineDay);
+        Map<String, Double> curr = distributionWithin(table.datasourceId(), renderer, table,
+                best.dimension(), parentValues, child.get().column(), day);
+
+        double parentBaseRows = best.base().entrySet().stream()
+                .filter(e -> parentValues.contains(e.getKey()))
+                .mapToDouble(e -> e.getValue() == null ? 0 : e.getValue()).sum();
+
+        return new com.liusongboyy.guarddata.engine.attribution.CrossDrill.Input(
+                best.dimension(), parentValues, child.get().column(),
+                base, curr, parentBaseRows);
+    }
+
+    /**
+     * 父切片内部的分布：{@code child 取值 → 行数}，限定在 {@code parentValues} 内。
+     *
+     * <p>复用 {@code dimensionDistribution} 的渲染，但加了一层 WHERE：
+     * 用 {@code filter} 参数把父维度限定住。**不是取回来再过滤**——
+     * 那会把整张表的数据拉进内存。
+     */
+    private Map<String, Double> distributionWithin(
+            long datasourceId, MetricSqlRenderer renderer, TableRow table,
+            String parentDim, List<String> parentValues,
+            String childDim, LocalDate day) {
+
+        String childType = checkMapper.selectColumnType(table.id(), childDim);
+        String parentType = checkMapper.selectColumnType(table.id(), parentDim);
+
+        // 父维度的取值走**参数绑定**，不拼字符串：取值源自数据本身，
+        // 一个含引号的商品名就能把 SQL 拆坏
+        RenderedSql sql = renderer.crossDistribution(
+                table.tableName(), table.snapshot() ? null : table.timeColumn(),
+                new com.liusongboyy.guarddata.engine.check.ColumnRef(parentDim, parentType),
+                parentValues,
+                new com.liusongboyy.guarddata.engine.check.ColumnRef(childDim, childType),
+                day, null);
+
+        QueryResult r = executor.execute(String.valueOf(datasourceId), sql).result();
+        Map<String, Double> out = new LinkedHashMap<>();
+        for (List<Object> row : r.rows()) {
+            if (row.size() < 2 || row.get(0) == null) {
+                continue;
+            }
+            String key = String.valueOf(row.get(0));
+            double cnt = row.get(1) instanceof Number n ? n.doubleValue() : 0;
+            out.merge(key, cnt, Double::sum);
+        }
+        return out;
+    }
+
+    /**
+     * 读主异常检查的历史指标点，转成带基带的时间序列。
+     *
+     * <p>基带**重算**而不是读落库的 baseline_json：与基线视图同一个理由——
+     * 改了参数之后历史点应当按新参数解释。
+     *
+     * <p>窗口取 30 天：再长也未必能覆盖很早的起点，而取数时间会变长。
+     * 起点贴着窗口边界时 {@code OnsetFinder} 会标注"可能更早"。
+     */
+    private List<com.liusongboyy.guarddata.engine.attribution.OnsetFinder.Point>
+            loadOnsetSeries(AnomalyRow primary) {
+        LocalDateTime end = primary.ts().plusDays(1);
+        LocalDateTime start = end.minusDays(30);
+
+        List<com.liusongboyy.guarddata.service.check.MetricPointMapper.MetricPointRow> rows =
+                points.selectRange(primary.checkId(), start, end);
+        if (rows.isEmpty()) {
+            return List.of();
+        }
+
+        var spec = com.liusongboyy.guarddata.engine.detect.BaselineSpec.defaults();
+        List<com.liusongboyy.guarddata.engine.attribution.OnsetFinder.Point> out =
+                new ArrayList<>(rows.size());
+
+        for (int i = 0; i < rows.size(); i++) {
+            var row = rows.get(i);
+            List<com.liusongboyy.guarddata.engine.detect.MetricPoint> history =
+                    new ArrayList<>(i);
+            for (int j = 0; j < i; j++) {
+                var h = rows.get(j);
+                history.add(new com.liusongboyy.guarddata.engine.detect.MetricPoint(
+                        h.value().doubleValue(), h.ts(), h.sampled(),
+                        h.sampleRatio() == null ? null : h.sampleRatio().doubleValue()));
+            }
+            var b = com.liusongboyy.guarddata.engine.detect.BaselineCalculator
+                    .compute(history, spec, row.ts());
+            out.add(new com.liusongboyy.guarddata.engine.attribution.OnsetFinder.Point(
+                    row.ts().toLocalDate(),
+                    row.value().doubleValue(),
+                    b.judgeable() ? b.center() - 3 * b.sigma() : null,
+                    b.judgeable() ? b.center() + 3 * b.sigma() : null));
+        }
+        return out;
     }
 
     /**

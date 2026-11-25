@@ -112,7 +112,8 @@ class AttributionServiceIT {
                 t.getMapper(TableMapper.class),
                 t.getMapper(CheckMapper.class),
                 t.getMapper(DatasourceMapper.class),
-                executor);
+                executor,
+                t.getMapper(com.liusongboyy.guarddata.service.check.MetricPointMapper.class));
     }
 
     private static Configuration cfg(DataSource ds) {
@@ -124,6 +125,7 @@ class AttributionServiceIT {
         c.addMapper(TableMapper.class);
         c.addMapper(CheckMapper.class);
         c.addMapper(DatasourceMapper.class);
+        c.addMapper(com.liusongboyy.guarddata.service.check.MetricPointMapper.class);
         return c;
     }
 

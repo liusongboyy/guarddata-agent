@@ -197,6 +197,61 @@ public final class MetricSqlRenderer {
     }
 
     /**
+     * 交叉下钻：在**父切片的内部**按子维度分组。归因 L3 用。
+     *
+     * <h2>与 {@link #dimensionDistribution} 的区别</h2>
+     *
+     * <p>那个查整张表按一个维度分组；这个多一层父维度的过滤——
+     * 「华东内部的渠道分布」而不是「全国的渠道分布」。
+     *
+     * <h2>父维度的取值怎么进 SQL</h2>
+     *
+     * <p>用参数绑定（{@code ?}），不是字符串拼接。取值来自 L2 的结论，
+     * 虽然不直接来自用户输入，但它源自数据本身——一个含引号或
+     * 括号的取值（比如某个商品的名称）就能把 SQL 拆坏。
+     * 参数绑定让那个问题不存在。
+     *
+     * @param parentValues 父切片选中的取值集合；**不得为空**
+     */
+    public RenderedSql crossDistribution(String table, String timeColumn,
+                                         ColumnRef parentDimension, List<String> parentValues,
+                                         ColumnRef childDimension,
+                                         LocalDate targetDay, String samplePredicate) {
+        if (parentValues == null || parentValues.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "交叉下钻必须给出父切片的取值——空集合会退化成全表分布");
+        }
+        String parent = dialect.filterableColumn(parentDimension.name(),
+                parentDimension.type());
+        String child = dialect.filterableColumn(childDimension.name(), childDimension.type());
+        String childExpr = "COALESCE(CAST(" + child + " AS CHAR), '(NULL)')";
+
+        StringBuilder sql = new StringBuilder("SELECT ")
+                .append(childExpr).append(" AS dim_value, COUNT(*) AS cnt FROM ")
+                .append(dialect.quoteIdentifier(table));
+
+        List<Object> params = new ArrayList<>(2 + parentValues.size());
+        appendWhere(sql, params, timeColumn, targetDay, samplePredicate);
+
+        // 父维度条件。appendWhere 可能没输出 WHERE（快照表无采样时），
+        // 所以要自己判断该用 WHERE 还是 AND
+        boolean hasWhere = sql.indexOf(" WHERE ") >= 0;
+        sql.append(hasWhere ? " AND " : " WHERE ")
+                .append(parent).append(" IN (");
+        for (int i = 0; i < parentValues.size(); i++) {
+            if (i > 0) {
+                sql.append(", ");
+            }
+            sql.append('?');
+            params.add(parentValues.get(i));
+        }
+        sql.append(')');
+
+        sql.append(" GROUP BY ").append(childExpr).append(" ORDER BY cnt DESC");
+        return new RenderedSql(sql.toString(), params);
+    }
+
+    /**
      * 通用聚合。
      *
      * @param aggregateExpr 已经是合法 SQL 的聚合表达式；各方法自己负责其中的标识符引用

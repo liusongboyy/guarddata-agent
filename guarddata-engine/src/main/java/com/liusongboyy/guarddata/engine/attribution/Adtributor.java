@@ -192,8 +192,16 @@ public final class Adtributor {
         // 判据：选中的取值里，**最大单个 EP 必须显著高于剩余取值的平均**。
         // 门槛取阈值的 1.5 倍（67% → 100%？不对）——用更直接的判据：
         // 首位 EP 必须 ≥ 阈值的 1/2，否则它只是"分散中的第一名"。
+        // **必须严格大于，不能取等。**
+        //
+        // 四个取值各降 50% 时每个 EP 都是 0.25，而 threshold=0.5 时
+        // threshold/2 也正好是 0.25 —— 用 >= 会把这个完全均分的场景
+        // 判成"集中"，于是输出"某两个切片解释了 50%"，而真相是
+        // 四个切片一模一样。实测踩到：交叉下钻在等分数据上误报。
+        //
+        // 取严格大于之后，均分场景的 EP 恰好等于边界，被正确判为分散。
         boolean concentrated = !picked.isEmpty()
-                && Math.abs(picked.get(0).explanationPower()) >= threshold / 2.0;
+                && Math.abs(picked.get(0).explanationPower()) > threshold / 2.0;
 
         List<AttributedValue> ordered = new ArrayList<>(picked);
         ordered.sort(Comparator.comparingDouble(AttributedValue::explanationPower).reversed());

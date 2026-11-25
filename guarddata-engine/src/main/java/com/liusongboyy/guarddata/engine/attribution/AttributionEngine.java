@@ -50,6 +50,23 @@ public final class AttributionEngine {
      */
     public static AttributionResult attribute(AttributionPlan plan,
                                               List<AttributionPlan.DimensionSlices> slices) {
+        return attribute(plan, slices, null, null);
+    }
+
+    /**
+     * 归因（含 L3）。
+     *
+     * <p>L3 的两块输入是**可选**的：service 没查就不做。它们的取数比 L2 更贵
+     * （交叉要额外两条 GROUP BY，时间定位要读整段历史），所以调用方可以
+     * 只做 L1/L2。
+     *
+     * @param crossDrill L3 交叉下钻的输入；null 表示不做
+     * @param onsetSeries 指标点序列（含基带），用于定位起始时间；null 表示不做
+     */
+    public static AttributionResult attribute(AttributionPlan plan,
+                                              List<AttributionPlan.DimensionSlices> slices,
+                                              CrossDrill.Input crossDrill,
+                                              List<OnsetFinder.Point> onsetSeries) {
         if (plan == null) {
             return AttributionResult.failed("归因输入为空");
         }
@@ -116,6 +133,32 @@ public final class AttributionEngine {
             if (partialReason == null) {
                 partialReason = "只完成了 %d/%d 个维度的下钻"
                         .formatted(slices == null ? 0 : slices.size(), dims.size());
+            }
+        }
+
+        // ── L3：交叉下钻 + 时间定位 ──
+        //
+        // 放在这里而不是走完 L2 就返回：L3 是**在 L2 结论之内**再下一层，
+        // 所以它依赖 L2 选出了具体切片。没有切片就没有可交叉的对象。
+        if (crossDrill != null) {
+            CrossDrill.Result cr = CrossDrill.drill(crossDrill);
+            if (cr.hasFinding()) {
+                findings.addAll(cr.findings());
+            } else if (cr.skipReason() != null) {
+                // 拆不下去是**信息**，不是失败：要让人知道"为什么没有更深一层"
+                findings.add(Finding.of(Finding.Layer.L3,
+                        "无法继续交叉下钻：" + cr.skipReason(),
+                        "CrossDrill"));
+            }
+        }
+        if (onsetSeries != null && !onsetSeries.isEmpty()) {
+            OnsetFinder.Result or = OnsetFinder.find(onsetSeries);
+            if (or.findings().isEmpty()) {
+                findings.add(Finding.of(Finding.Layer.L3,
+                        "无法定位异常起始时间：" + or.skipReason(),
+                        "OnsetFinder"));
+            } else {
+                findings.addAll(or.findings());
             }
         }
 
