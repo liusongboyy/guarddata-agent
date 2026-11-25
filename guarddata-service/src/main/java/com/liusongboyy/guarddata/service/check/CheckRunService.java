@@ -9,9 +9,11 @@ import com.liusongboyy.guarddata.engine.datasource.QueryExecutor;
 import com.liusongboyy.guarddata.engine.datasource.SqlExecutor;
 import com.liusongboyy.guarddata.engine.datasource.dialect.SqlDialects;
 import com.liusongboyy.guarddata.engine.detect.Baseline;
+import com.liusongboyy.guarddata.engine.detect.Confidence;
 import com.liusongboyy.guarddata.engine.detect.MetricEvaluator;
 import com.liusongboyy.guarddata.engine.detect.MetricPoint;
 import com.liusongboyy.guarddata.engine.detect.Verdict;
+import com.liusongboyy.guarddata.engine.detect.VerdictStatus;
 import com.liusongboyy.guarddata.engine.incident.AnomalyKind;
 import com.liusongboyy.guarddata.engine.incident.AnomalySeverity;
 import com.liusongboyy.guarddata.service.datasource.DatasourceMapper;
@@ -70,12 +72,14 @@ public class CheckRunService {
     private final QueryExecutor executor;
     private final ObjectMapper json;
     private final IncidentService incidentService;
+    private final SchemaChangeService schemaChange;
 
     public CheckRunService(CheckMapper checkMapper, TableMapper tableMapper,
                            DatasourceMapper datasourceMapper, MetricPointMapper pointMapper,
                            CheckSpecParser parser, @org.springframework.beans.factory.annotation.Qualifier("engineQueryExecutor")
             QueryExecutor executor, ObjectMapper json,
-                           IncidentService incidentService) {
+                           IncidentService incidentService,
+                           SchemaChangeService schemaChange) {
         this.checkMapper = checkMapper;
         this.tableMapper = tableMapper;
         this.datasourceMapper = datasourceMapper;
@@ -84,6 +88,7 @@ public class CheckRunService {
         this.executor = executor;
         this.json = json;
         this.incidentService = incidentService;
+        this.schemaChange = schemaChange;
     }
 
     /**
@@ -143,6 +148,15 @@ public class CheckRunService {
 
         long startedAtMs = System.currentTimeMillis();
         LocalDateTime startedAt = LocalDateTime.now();
+
+        // **结构变更不走 SQL 渲染。**
+        //
+        // 它比的是列清单本身，没有聚合查询可跑。放在这里分流而不是
+        // 在 render() 里返回一条假 SQL：后者会让执行记录里出现一句
+        // 从没执行过的 SQL，而那比"没有 SQL"更容易误导人。
+        if (spec.metricType() == com.liusongboyy.guarddata.engine.check.MetricType.SCHEMA_CHANGE) {
+            return runSchemaChange(check, table, ts, startedAt, startedAtMs);
+        }
 
         // ---- 渲染 + 执行 ----
         String datasourceType = datasourceMapper.selectById(table.datasourceId()) == null
@@ -286,6 +300,147 @@ public class CheckRunService {
     }
 
     /**
+     * 结构变更检查的执行。
+     *
+     * <h2>它的判定不走 z 值</h2>
+     *
+     * <p>没有"数值偏离了几倍标准差"这回事——结构要么变了要么没变。
+     * 所以这里直接构造一个 {@code FIXED} 模式下结论明确的判定，
+     * 而不是绕一圈塞进数值基线。
+     *
+     * <h3>三种状态</h3>
+     *
+     * <ul>
+     *   <li><b>无快照</b> → {@code OBSERVING}。不是"结构没变"，是"我们还不知道"。
+     *       判 PASS 会把一件未知的事说成已知的</li>
+     *   <li><b>有变更</b> → {@code FAIL}，并把变更清单落进 gd_schema_change</li>
+     *   <li><b>无变更</b> → {@code PASS}</li>
+     * </ul>
+     *
+     * <h2>不更新快照</h2>
+     *
+     * <p>比对完**不重写** {@code gd_table_column}。快照代表"我们认可的结构"，
+     * 自动更新等于把变更悄悄接受，下次就再也报不出来。
+     * 要接受新结构，应重新跑一次接入——那会重写快照，是一个显式动作。
+     */
+    private RunResult runSchemaChange(CheckRow check, TableRow table, LocalDateTime ts,
+                                      LocalDateTime startedAt, long startedAtMs) {
+        SchemaChangeService.Outcome outcome;
+        String failure = null;
+        try {
+            outcome = schemaChange.check(table);
+        } catch (RuntimeException e) {
+            // 读不到元数据 = 监控失效，不是结构变了。两者必须分开：
+            // 前者下一步是查连接，后者下一步是查变更
+            failure = truncate("读取表结构失败：" + e.getMessage(), 1000);
+            log.warn("结构变更检查失败 checkId={}：{}", check.id(), e.getMessage());
+            outcome = new SchemaChangeService.Outcome(List.of(), false, 0, failure);
+        }
+
+        VerdictStatus status;
+        String triggeredBy;
+        if (failure != null) {
+            status = VerdictStatus.ERROR;
+            triggeredBy = "无法读取表结构（连接或权限问题，不是结构变更）";
+        } else if (outcome.firstRun()) {
+            status = VerdictStatus.OBSERVING;
+            triggeredBy = "首次检测，还没有可比对的列快照——本次只记录当前结构";
+        } else if (outcome.changed()) {
+            status = VerdictStatus.FAIL;
+            triggeredBy = outcome.summary();
+        } else {
+            status = VerdictStatus.PASS;
+            triggeredBy = outcome.summary();
+        }
+
+        long durationMs = System.currentTimeMillis() - startedAtMs;
+
+        // 执行记录仍然要写：结构变更检查也有"什么时候跑过、结论是什么"
+        Map<String, Object> run = new LinkedHashMap<>();
+        run.put("checkId", check.id());
+        run.put("ts", ts);
+        run.put("status", status.name());
+        run.put("startedAt", startedAt);
+        run.put("durationMs", durationMs);
+        run.put("scannedRows", null);
+        run.put("sampled", false);
+        run.put("sampleRatio", null);
+        // **executed_sql 是必填列**，而结构变更没有 SQL。
+        //
+        // 不放宽约束（那条约束的理由是"检测必须可复现"，见 DDL 注释），
+        // 而是写一句人话描述这次做了什么——它同样能回答
+        // "这条结论是怎么来的"：
+        //
+        //   METADATA compare：gd_table_column 快照 × DatabaseMetaData 当前结构
+        //
+        // 留空或写 null 会触发 NOT NULL 约束；写一句假 SQL 更糟——
+        // 会让人以为真有那么一条查询被跑过。
+        run.put("executedSql",
+                "METADATA COMPARE: 比对 gd_table_column 快照与数据源当前列清单"
+                        + "（table=" + table.tableName() + "）");
+        run.put("score", null);
+        run.put("scoreKind", null);
+        run.put("deviation", null);
+        run.put("triggeredBy", truncate(triggeredBy, 500));
+        run.put("confidence", Confidence.HIGH.name());
+        run.put("baselineJson", null);
+        run.put("errorMessage", failure == null ? null : truncate(failure, 1000));
+        pointMapper.upsertRun(run);
+
+        Long runId = pointMapper.findRunId(check.id(), ts);
+        if (runId == null) {
+            throw new IllegalStateException(
+                    "执行记录写入后查不到（checkId=%d ts=%s）".formatted(check.id(), ts));
+        }
+
+        // 变更清单落库：界面与告警要能说清"到底变了哪一列"
+        if (outcome.changed()) {
+            schemaChange.persist(table.id(), outcome.changes());
+        }
+
+        Long anomalyId = null;
+        if (status.alerts()) {
+            anomalyId = recordSchemaAnomaly(check, table, runId, ts, status, outcome, failure);
+        }
+
+        log.info("结构变更检查完成 checkId={} status={} 变更={} 列数={} 耗时={}ms",
+                check.id(), status, outcome.changes().size(), outcome.columnCount(), durationMs);
+
+        return new RunResult(runId, check.id(), ts, status.name(), null,
+                outcome.summary(), triggeredBy, null, false, anomalyId);
+    }
+
+    /** 结构变更的异常记录。与指标异常同一个表，但 {@code currentValue} 为空。 */
+    private Long recordSchemaAnomaly(CheckRow check, TableRow table, long runId,
+                                     LocalDateTime ts, VerdictStatus status,
+                                     SchemaChangeService.Outcome outcome, String failure) {
+        boolean monitoringFailure = status == VerdictStatus.ERROR;
+        AnomalySeverity severity = monitoringFailure
+                ? AnomalySeverity.HIGH
+                // 删列/类型变化会让已有检查失效，比"加了一列"严重
+                : outcome.changes().stream().anyMatch(c -> c.kind().breaksChecks())
+                    ? AnomalySeverity.HIGH : AnomalySeverity.MEDIUM;
+
+        // 结构变更没有数值：current / deviation / score 全为 null。
+        // 填 0 会让界面显示"当前值 0"，而 0 在这里是一个具体数字，
+        // 会被误读成"测出来是 0"
+        AnomalyRow row = new AnomalyRow(
+                0,
+                check.id(),
+                table.id(),
+                runId,
+                ts,
+                LocalDateTime.now(),
+                severity.name(),
+                AnomalyKind.SCHEMA_CHANGE.name(),
+                monitoringFailure,
+                null, null, null, null, null,
+                Confidence.HIGH.name(),
+                null);
+        return incidentService.recordAnomaly(row);
+    }
+
+    /**
      * 产出一条异常记录。
      *
      * <p>时间是**业务时间**（{@code ts}）而不是检测时间——与指标点同一个判据。
@@ -387,11 +542,15 @@ public class CheckRunService {
             // 而校验需要表名/时间列/列清单这些上下文。
             case EXPRESSION -> renderer.expression(tableRef, timeColumn,
                     spec.expression(), spec.filter(), day, null);
-            // 以下两类仍未实现，**显式拒绝而不是返回一个假数字**：
-            //   SCHEMA_CHANGE—— 比对元数据而不是跑聚合 SQL
-            //   ENUM_SET     —— 结果是集合不是单值，判定方式与 z 完全不同
+            // **SCHEMA_CHANGE 不该走到这里**：它在 runOnce 开头就分流了
+            // （比的是元数据，没有 SQL 可渲染）。走到这里说明分流逻辑坏了，
+            // 显式报错而不是返回一条假 SQL。
+            case SCHEMA_CHANGE -> throw new IllegalStateException(
+                    "SCHEMA_CHANGE 应该走 runSchemaChange 分支（检查「%s」）"
+                            .formatted(spec.check().name()));
+            // ENUM_SET 仍未实现：结果是**集合**不是单值，判定方式与 z 完全不同。
             // 返回 0 或 null 会让"这条检查从不报"看起来像"数据一直健康"
-            case SCHEMA_CHANGE, ENUM_SET -> throw new IllegalArgumentException(
+            case ENUM_SET -> throw new IllegalArgumentException(
                     "指标类型 %s 尚未实现（检查「%s」）"
                             .formatted(spec.metricType(), spec.check().name()));
         };

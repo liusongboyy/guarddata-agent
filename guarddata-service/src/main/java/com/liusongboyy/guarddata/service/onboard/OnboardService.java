@@ -246,9 +246,18 @@ public class OnboardService {
             }
         }
 
+        // **ordinal 必须是真实的列位置，不能是 0。**
+        //
+        // 结构变更检测靠它判断"列顺序有没有变"。全部写 0 会让读取时的
+        // ORDER BY ordinal_position 退化成按列名排序，于是每次比对都报
+        // 「列顺序变化」——一个恒假的告警，而它看起来像真消息。
+        // 实测踩到：接入 fact_order 后第一次跑结构变更就报 FAIL。
+        List<ColumnView> columnViews = new ArrayList<>(profiles.size());
+        for (int i = 0; i < profiles.size(); i++) {
+            columnViews.add(toColumnView(profiles.get(i), i + 1));
+        }
         return new Preview(table, schema, isSnapshot, day.toString(),
-                profiles.stream().map(OnboardService::toColumnView).toList(),
-                timeCandidates, checks, dims);
+                columnViews, timeCandidates, checks, dims);
     }
 
     /**
@@ -410,8 +419,11 @@ public class OnboardService {
                 || base.contains("timestamp");
     }
 
-    private static ColumnView toColumnView(ColumnProfile p) {
-        return new ColumnView(p.column(), 0, p.dataType(), p.nullable(), p.primaryKey(),
+    /**
+     * @param ordinal 1 起的列位置。**不能写死 0**——结构变更检测靠它判断顺序
+     */
+    private static ColumnView toColumnView(ColumnProfile p, int ordinal) {
+        return new ColumnView(p.column(), ordinal, p.dataType(), p.nullable(), p.primaryKey(),
                 null, p.distinctCount(), p.nullCount(), p.totalRows(),
                 false, null, false);
     }

@@ -172,8 +172,21 @@ class CheckRunServiceIT {
         IncidentService incidentService = new IncidentService(incidentMapper,
                 incidentProps, dispatcher, noAttribution());
 
+        // 结构变更检查依赖元数据读取，但本 IT 里没有真实的 MetaReader 装配；
+        // 它不参与被验证的路径（本类测的是 SQL 渲染与判定），传一个空实现即可
         service = new CheckRunService(checkMapper, tableMapper, datasourceMapper, pointMapper,
-                new CheckSpecParser(om), executor, om, incidentService);
+                new CheckSpecParser(om), executor, om, incidentService,
+                nullSchemaChange());
+    }
+
+    /**
+     * 本 IT 不测结构变更（那需要真实 MetaReader），传 null 即可。
+     *
+     * <p>{@code runSchemaChange} 分支在本类里不会被触发——
+     * 所有用例的 metric_json 都是数值型。
+     */
+    private static SchemaChangeService nullSchemaChange() {
+        return null;
     }
 
     private static Configuration mybatisConfiguration(DataSource ds) {
