@@ -17,7 +17,7 @@
  * 早上 6 点跑，业务上查的通常是**昨天**的分区（今天还没产出）。
  * 混成一个概念的话，人会以为改执行时间也改了检查范围。
  */
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { ScheduleValue } from './schedule'
 
 export type { ScheduleValue } from './schedule'
@@ -49,9 +49,16 @@ const PRESETS: PresetDef[] = [
   { value: 'CUSTOM', label: '自定义', hint: '直接写 6 段 cron' },
 ]
 
-/** 当前 cron 是从哪个预设来的（反推）。反推不出来就是 CUSTOM。 */
+/**
+ * 当前 cron 是从哪个预设来的（反推）。反推不出来就是 CUSTOM。
+ *
+ * <p><b>先把 `?` 归一成 `*`。</b>Quartz 风格里「日 周」用 `?` 表示"不指定"，
+ * 与 `*` 在只关心其中一个是等价的。不归一的话，一条 `0 30 6 * * ?`
+ * （很正常的天天 06:30）会被判成「自定义」，人打开编辑器会以为自己
+ * 配了什么特殊计划。
+ */
 function inferPreset(cron: string): Preset {
-  const parts = cron.trim().split(/\s+/)
+  const parts = cron.trim().split(/\s+/).map((p) => (p === '?' ? '*' : p))
   if (parts.length !== 6) return 'CUSTOM'
   const [sec, min, hour, dom, mon, dow] = parts
   // 每天 HH:mm
@@ -70,7 +77,27 @@ function inferPreset(cron: string): Preset {
   return 'CUSTOM'
 }
 
-const preset = computed(() => inferPreset(props.modelValue.cron))
+/**
+ * 用户显式选过的预设。
+ *
+ * <p><b>为什么不能只靠反推</b>：反推是"从 cron 猜它像哪个预设"，
+ * 而「自定义」不是一个能反推出来的状态——选它之后 cron 没变，
+ * 反推结果仍是原来的预设，于是输入框永远 disabled，
+ * 用户根本没法改成自定义。
+ *
+ * <p>所以用一个本地覆盖：用户点过预设就用它，没点过就按 cron 反推。
+ * 外部把 cron 换成别的值时（比如换了检查），覆盖要失效——
+ * 否则会显示上次选的预设而 cron 已经变了。
+ */
+const presetOverride = ref<Preset | null>(null)
+
+const preset = computed<Preset>(
+  () => presetOverride.value ?? inferPreset(props.modelValue.cron))
+
+// cron 被外部改动时清掉覆盖：那是"换了一条检查"，不是用户在选择预设
+watch(() => props.modelValue.cron, () => {
+  presetOverride.value = null
+})
 
 /** 从 cron 里拆出时分，供预设编辑用。拆不出来给 06:00。 */
 const timeOfDay = computed(() => {
@@ -81,6 +108,17 @@ const timeOfDay = computed(() => {
   return '06:00'
 })
 
+/**
+ * 手填 cron 时把 `?` 归一成 `*` 再 emit。
+ *
+ * 目的不是"纠正用户"，而是让**库里只存在一种写法**——
+ * 两种等价写法并存，下次读回来判预设时又得再归一一次。
+ */
+function emitNormalized(raw: string) {
+  const normalized = raw.split(/(\s+)/).map((p) => (p === '?' ? '*' : p)).join('')
+  emitSchedule(normalized)
+}
+
 /** 变更时统一 emit。 */
 function emitSchedule(cron: string, windowOffset = props.modelValue.windowOffset) {
   emit('update:modelValue', { ...props.modelValue, cron, windowOffset })
@@ -88,13 +126,16 @@ function emitSchedule(cron: string, windowOffset = props.modelValue.windowOffset
 
 /** 切换预设：用当前时分生成对应 cron。 */
 function changePreset(p: Preset) {
+  // **必须记住用户的选择。** 只改 cron 的话，「自定义」这个状态无法表达——
+  // 它的 cron 可能与某个预设相同，反推会把界面打回那个预设
+  presetOverride.value = p
+
   if (p === 'CUSTOM') {
     // 切到自定义时保留当前 cron 作为起点——从零开始写更容易出错
     return
   }
   const [hh, mm] = timeOfDay.value.split(':').map(Number)
-  const cron = buildCron(p, hh!, mm!)
-  emitSchedule(cron)
+  emitSchedule(buildCron(p, hh!, mm!))
 }
 
 function buildCron(p: Preset, hh: number, mm: number): string {
@@ -167,11 +208,47 @@ const humanized = computed(() => {
   return null
 })
 
+/**
+ * 业务时间偏移的预设。
+ *
+ * <p>只给负数是刻意的：检查未来分区永远读到 0 行，而那会显示成
+ * 「数据没进来」——一个看起来像真问题的假告警。
+ */
 const OFFSETS = [
   { value: 0, label: '当天' },
   { value: -1, label: '前一天（推荐）' },
+  { value: -2, label: '前两天' },
   { value: -7, label: '前一周' },
+  { value: -30, label: '前 30 天' },
 ]
+
+/** 「自定义」的哨兵值。选它时显示天数输入框。 */
+const CUSTOM_OFFSET = 9999
+
+/** 当前偏移是否是预设之一。不是就按「自定义」处理。 */
+const offsetPreset = computed(() =>
+  OFFSETS.some((o) => o.value === props.modelValue.windowOffset)
+    ? props.modelValue.windowOffset : CUSTOM_OFFSET)
+
+/** 自定义天数（正数，界面显示"前几天"，存储为负数）。 */
+const customDays = computed(() =>
+  props.modelValue.windowOffset < 0 ? Math.abs(props.modelValue.windowOffset) : 0)
+
+function changeOffset(v: number) {
+  if (v === CUSTOM_OFFSET) {
+    // 切到自定义时保留当前绝对值作为起点——从 0 开始更容易填错
+    emitSchedule(props.modelValue.cron, -Math.max(1, customDays.value))
+    return
+  }
+  emitSchedule(props.modelValue.cron, v)
+}
+
+function changeCustomDays(raw: string) {
+  const n = Number(raw)
+  if (!Number.isFinite(n) || n < 1) return
+  // 上限 365：再往前基本是"查历史"，而那不是监控该做的事
+  emitSchedule(props.modelValue.cron, -Math.min(365, Math.round(n)))
+}
 
 // readonly 时不允许改
 const editable = computed(() => !props.readonly)
@@ -209,14 +286,31 @@ const editable = computed(() => !props.readonly)
       <label class="sched__field">
         <span class="sched__label">检查哪一天的数据</span>
         <select
-          :value="modelValue.windowOffset"
+          :value="offsetPreset"
           class="input"
           :disabled="!editable"
-          @change="emitSchedule(modelValue.cron,
-                    Number(($event.target as HTMLSelectElement).value))"
+          @change="changeOffset(Number(($event.target as HTMLSelectElement).value))"
         >
           <option v-for="o in OFFSETS" :key="o.value" :value="o.value">{{ o.label }}</option>
+          <option :value="CUSTOM_OFFSET">自定义…</option>
         </select>
+      </label>
+
+      <!-- 自定义天数：只在选了「自定义…」时出现 -->
+      <label v-if="offsetPreset === CUSTOM_OFFSET" class="sched__field sched__field--narrow">
+        <span class="sched__label">往前几天</span>
+        <span class="sched__days">
+          <input
+            :value="customDays"
+            type="number"
+            min="1"
+            max="365"
+            class="input mono"
+            :disabled="!editable"
+            @input="changeCustomDays(($event.target as HTMLInputElement).value)"
+          />
+          <span class="sched__unit">天前</span>
+        </span>
       </label>
     </div>
 
@@ -231,7 +325,7 @@ const editable = computed(() => !props.readonly)
         class="input mono"
         :disabled="!editable || preset !== 'CUSTOM'"
         :class="{ 'input--bad': cronError }"
-        @input="emitSchedule(($event.target as HTMLInputElement).value)"
+        @input="emitNormalized(($event.target as HTMLInputElement).value)"
       />
     </label>
 
@@ -278,6 +372,26 @@ const editable = computed(() => !props.readonly)
 .sched__hint {
   color: var(--ink-faint);
   font-size: 0.625rem;
+}
+
+.sched__field--narrow {
+  min-width: 120px;
+}
+
+.sched__days {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sched__days .input {
+  width: 72px;
+}
+
+.sched__unit {
+  font-size: var(--text-xs);
+  color: var(--ink-faint);
+  white-space: nowrap;
 }
 
 .sched__error {

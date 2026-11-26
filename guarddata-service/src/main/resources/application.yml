@@ -60,6 +60,16 @@ guarddata:
   check:
     timeout-seconds: ${GUARD_CHECK_TIMEOUT_SECONDS:120}
     max-concurrent-per-datasource: ${GUARD_CHECK_MAX_CONCURRENT_PER_DATASOURCE:2}
+    # 调度器：按各检查自己的 cron 定时执行
+    #
+    # **默认关闭**。打开前请确认：所有检查都在 OBSERVING 灰度期，
+    # 或者阈值已经用 Calibrate 定过。否则会对业务库发起没有校准过的查询，
+    # 而告警质量也无从判断。
+    scheduler-enabled: ${GUARD_CHECK_SCHEDULER_ENABLED:false}
+    # 轮询间隔。30 秒够快（cron 精度是分钟），又不至于空转太频繁
+    tick-interval-ms: ${GUARD_CHECK_TICK_INTERVAL_MS:30000}
+    # 首次延迟：错开事件合并任务的启动时刻，避免两者同时打库
+    initial-delay-ms: ${GUARD_CHECK_INITIAL_DELAY_MS:45000}
 
   # 事件与告警。M2 起用到
   incident:

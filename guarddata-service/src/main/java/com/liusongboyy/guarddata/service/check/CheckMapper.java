@@ -6,6 +6,7 @@ import org.apache.ibatis.annotations.Options;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 
@@ -85,4 +86,38 @@ public interface CheckMapper {
             """)
     String selectColumnType(@Param("tableId") long tableId,
                            @Param("columnName") String columnName);
+
+    /**
+     * 所有启用的检查。调度器每轮都要它。
+     *
+     * <p>不带分页：检查是配置项，数量在百级。分页会让"这一轮漏了几条"变成
+     * 一个需要额外解释的问题。
+     *
+     * <p>{@code schedule_json} 必须带回来——调度要靠它判断该不该跑。
+     */
+    @Select("""
+            SELECT c.id, c.table_id AS tableId, c.name, c.kind, c.column_name AS columnName,
+                   c.metric_json AS metricJson, c.detect_json AS detectJson, c.caliber,
+                   c.severity, c.schedule_json AS scheduleJson, c.sample_json AS sampleJson,
+                   c.enabled, c.source
+            FROM gd_check c
+            JOIN gd_table t ON t.id = c.table_id
+            WHERE c.enabled = 1
+              AND t.enabled = 1
+            ORDER BY c.id
+            """)
+    List<CheckRow> selectAllEnabled();
+
+    /**
+     * 这条检查在某个业务时间是否已经跑过。
+     *
+     * <p><b>调度去重的唯一依据。</b>用它而不是"内存里记着跑过没有"：
+     * 多实例部署时内存去重会漏——两个实例各跑一遍，而
+     * {@code gd_check_run} 的唯一键会让第二次覆盖第一次，
+     * 于是"重复执行"看起来像"只跑了一次"，只是耗时翻倍。
+     */
+    @Select("""
+            SELECT COUNT(*) FROM gd_check_run WHERE check_id = #{checkId} AND ts = #{ts}
+            """)
+    int countRunsAt(@Param("checkId") long checkId, @Param("ts") LocalDateTime ts);
 }

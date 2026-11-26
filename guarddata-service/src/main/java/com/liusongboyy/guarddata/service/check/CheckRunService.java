@@ -1,5 +1,6 @@
 package com.liusongboyy.guarddata.service.check;
 
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import com.liusongboyy.guarddata.common.core.exception.BusinessException;
 import com.liusongboyy.guarddata.engine.check.MetricSqlRenderer;
@@ -144,8 +145,12 @@ public class CheckRunService {
             throw new BusinessException(40902, "该检查所属的表已停用监控，不能执行");
         }
 
-        // 默认检查"昨天"：今天的分区通常还没产出，查它只会得到 0 行
-        LocalDate day = targetDay == null ? LocalDate.now().minusDays(1) : targetDay;
+        // 业务时间：显式给了就用它；没给就按检查自己的 **windowOffset** 算。
+        //
+        // **原来硬编码 minusDays(1)。** 那让"检查哪一天的数据"这个配置
+        // 变成一个改了也不生效的摆设——用户在界面上选了"前一周"，
+        // 实际仍只查昨天，而界面上看不出任何异常。
+        LocalDate day = targetDay != null ? targetDay : scheduledBusinessDate(check);
         LocalDateTime ts = day.atStartOfDay();
 
         CheckSpecParser.Parsed spec = parser.parse(check,
@@ -307,6 +312,34 @@ public class CheckRunService {
         return new RunResult(runId, checkId, ts, verdict.status().name(), currentValue,
                 baseline.describe(), verdict.triggeredBy(), executedSql, pointWritten,
                 anomalyId);
+    }
+
+    /**
+     * 按检查自己的执行计划算"该查哪一天"。
+     *
+     * <p>解析失败时回落到 -1（昨天）——那是最常见的配置，也是本产品
+     * 一直以来的默认。**不因为计划配置写坏就让检查跑不了**：
+     * 一条检查的 schedule 有 typo 不该让它彻底失效。
+     *
+     * @param check 检查
+     * @return 业务日期
+     */
+    LocalDate scheduledBusinessDate(CheckRow check) {
+        int offset = -1;
+        String raw = check.scheduleJson();
+        if (raw != null && !raw.isBlank()) {
+            try {
+                JsonNode node = json.readTree(raw);
+                JsonNode off = node.path("windowOffset");
+                if (off.isIntegralNumber()) {
+                    offset = off.asInt();
+                }
+            } catch (RuntimeException e) {
+                log.warn("检查 {} 的 scheduleJson 无法解析，按「昨天」处理：{}",
+                        check.id(), e.getMessage());
+            }
+        }
+        return LocalDate.now().plusDays(offset);
     }
 
     /**
