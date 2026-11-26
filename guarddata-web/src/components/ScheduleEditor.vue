@@ -89,14 +89,49 @@ function inferPreset(cron: string): Preset {
  * 外部把 cron 换成别的值时（比如换了检查），覆盖要失效——
  * 否则会显示上次选的预设而 cron 已经变了。
  */
+/**
+ * 用户显式选了「自定义…」。
+ *
+ * <p><b>为什么必须有这个状态，不能只靠反推</b>：反推是"从 windowOffset
+ * 猜它像哪个预设"。而「自定义」不是一个能反推出来的值——它的 offset
+ * 可能与某个预设相同。
+ *
+ * <p>实测踩到的具体情形：当前是「前一天」(-1)，用户选「自定义…」，
+ * 我们把 offset 设成 -1（保留原来的 1 天作为起点），于是反推立刻
+ * 判回「前一天」，**输入框根本不出现**——用户看到的是"选了没反应"。
+ *
+ * <p>所以用一个本地标志：选过自定义就显示输入框，直到选回某个预设。
+ */
+const customSelected = ref(false)
+
 const presetOverride = ref<Preset | null>(null)
 
 const preset = computed<Preset>(
   () => presetOverride.value ?? inferPreset(props.modelValue.cron))
 
-// cron 被外部改动时清掉覆盖：那是"换了一条检查"，不是用户在选择预设
-watch(() => props.modelValue.cron, () => {
+/**
+ * 上一次我们自己 emit 出去的 cron。
+ *
+ * <h2>为什么需要它</h2>
+ *
+ * <p>用户在自定义输入框里打字时，每敲一个字符都会 emit 一次新的 cron，
+ * 而 {@code props.modelValue.cron} 随之变化。如果"cron 变了就清覆盖"，
+ * 那么**第一个字符就把预设打回 DAILY，输入框立刻 disabled**——
+ * 用户看到的是"自定义输入框只能输入一个字符"。
+ *
+ * <p>所以只清"不是我们自己发出的那次变更"。外部换了一条检查时
+ * cron 与这个记录不同，才清。
+ */
+const lastEmitted = ref<string | null>(null)
+
+watch(() => props.modelValue.cron, (next) => {
+  // 自己刚发的：不清覆盖，那是用户在输入
+  if (lastEmitted.value === next) {
+    return
+  }
+  // 外部换了一条检查：清覆盖，回到反推
   presetOverride.value = null
+  customSelected.value = false
 })
 
 /** 从 cron 里拆出时分，供预设编辑用。拆不出来给 06:00。 */
@@ -109,18 +144,28 @@ const timeOfDay = computed(() => {
 })
 
 /**
- * 手填 cron 时把 `?` 归一成 `*` 再 emit。
+ * 手填 cron 时**原样 emit，不归一化**。
  *
- * 目的不是"纠正用户"，而是让**库里只存在一种写法**——
- * 两种等价写法并存，下次读回来判预设时又得再归一一次。
+ * <h2>为什么不把 `?` 换成 `*`</h2>
+ *
+ * <p>试过归一化（让库里只存一种写法）。但它有一个直接的坏处：
+ * 用户输入 `0 0 6 * * ?`，输入框里会变成 `0 0 6 * * *`——
+ * **自己打进去的字符被系统改掉了**，而没有任何提示。
+ *
+ * <p>两种写法都合法（Spring 接受 `*`，Quartz 接受 `?`，后端
+ * `toQuartzCron` 会做转换），所以没必要纠正用户。存什么就显示什么，
+ * 下一次读回来还能看到原文。
+ *
+ * <p>反推预设时会先把 `?` 归一成 `*`（见 {@code inferPreset}），
+ * 所以两种写法都能正确显示成「每天」。
  */
 function emitNormalized(raw: string) {
-  const normalized = raw.split(/(\s+)/).map((p) => (p === '?' ? '*' : p)).join('')
-  emitSchedule(normalized)
+  emitSchedule(raw)
 }
 
-/** 变更时统一 emit。 */
+/** 变更时统一 emit。记录一下，好让 watch 区分"自己发的"与"外部改的"。 */
 function emitSchedule(cron: string, windowOffset = props.modelValue.windowOffset) {
+  lastEmitted.value = cron
   emit('update:modelValue', { ...props.modelValue, cron, windowOffset })
 }
 
@@ -225,20 +270,6 @@ const OFFSETS = [
 /** 「自定义」的哨兵值。选它时显示天数输入框。 */
 const CUSTOM_OFFSET = 9999
 
-/**
- * 用户显式选了「自定义…」。
- *
- * <p><b>为什么必须有这个状态，不能只靠反推</b>：反推是"从 windowOffset
- * 猜它像哪个预设"。而「自定义」不是一个能反推出来的值——它的 offset
- * 可能与某个预设相同。
- *
- * <p>实测踩到的具体情形：当前是「前一天」(-1)，用户选「自定义…」，
- * 我们把 offset 设成 -1（保留原来的 1 天作为起点），于是反推立刻
- * 判回「前一天」，**输入框根本不出现**——用户看到的是"选了没反应"。
- *
- * <p>所以用一个本地标志：选过自定义就显示输入框，直到选回某个预设。
- */
-const customSelected = ref(false)
 
 /** 当前选中的偏移。自定义时是哨兵值。 */
 const offsetPreset = computed(() =>
@@ -252,9 +283,7 @@ const offsetPreset = computed(() =>
  * 一定不同，而 windowOffset 很可能相同（都配「前一天」）。
  * 用 offset 判会让"换了一条检查但偏移一样"时标志残留。
  */
-watch(() => props.modelValue.cron, () => {
-  customSelected.value = false
-})
+
 
 /** 自定义天数（正数，界面显示"前几天"，存储为负数）。 */
 const customDays = computed(() =>
