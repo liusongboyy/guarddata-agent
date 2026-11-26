@@ -225,10 +225,36 @@ const OFFSETS = [
 /** 「自定义」的哨兵值。选它时显示天数输入框。 */
 const CUSTOM_OFFSET = 9999
 
-/** 当前偏移是否是预设之一。不是就按「自定义」处理。 */
+/**
+ * 用户显式选了「自定义…」。
+ *
+ * <p><b>为什么必须有这个状态，不能只靠反推</b>：反推是"从 windowOffset
+ * 猜它像哪个预设"。而「自定义」不是一个能反推出来的值——它的 offset
+ * 可能与某个预设相同。
+ *
+ * <p>实测踩到的具体情形：当前是「前一天」(-1)，用户选「自定义…」，
+ * 我们把 offset 设成 -1（保留原来的 1 天作为起点），于是反推立刻
+ * 判回「前一天」，**输入框根本不出现**——用户看到的是"选了没反应"。
+ *
+ * <p>所以用一个本地标志：选过自定义就显示输入框，直到选回某个预设。
+ */
+const customSelected = ref(false)
+
+/** 当前选中的偏移。自定义时是哨兵值。 */
 const offsetPreset = computed(() =>
-  OFFSETS.some((o) => o.value === props.modelValue.windowOffset)
-    ? props.modelValue.windowOffset : CUSTOM_OFFSET)
+  customSelected.value || !OFFSETS.some((o) => o.value === props.modelValue.windowOffset)
+    ? CUSTOM_OFFSET : props.modelValue.windowOffset)
+
+/**
+ * 换了一条检查时退出自定义态。
+ *
+ * <p>用 cron 而不是 windowOffset 作为信号：编辑另一条检查时 cron 几乎
+ * 一定不同，而 windowOffset 很可能相同（都配「前一天」）。
+ * 用 offset 判会让"换了一条检查但偏移一样"时标志残留。
+ */
+watch(() => props.modelValue.cron, () => {
+  customSelected.value = false
+})
 
 /** 自定义天数（正数，界面显示"前几天"，存储为负数）。 */
 const customDays = computed(() =>
@@ -236,10 +262,16 @@ const customDays = computed(() =>
 
 function changeOffset(v: number) {
   if (v === CUSTOM_OFFSET) {
+    // **先置标志，再 emit。** 反推在 emit 之后会立刻重算，
+    // 而那正是"选了没反应"的成因
+    customSelected.value = true
     // 切到自定义时保留当前绝对值作为起点——从 0 开始更容易填错
-    emitSchedule(props.modelValue.cron, -Math.max(1, customDays.value))
+    emitSchedule(props.modelValue.cron, -Math.max(1, props.modelValue.windowOffset === 0
+      ? 1 : Math.abs(props.modelValue.windowOffset)))
     return
   }
+  // 选回预设：退出自定义态
+  customSelected.value = false
   emitSchedule(props.modelValue.cron, v)
 }
 

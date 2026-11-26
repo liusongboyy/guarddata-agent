@@ -112,15 +112,33 @@ public class CheckScheduleService {
                 .build();
 
         try {
-            // **先删后建，而不是 scheduleJob 覆盖。**
+            // **已有 Trigger 时用 rescheduleJob，而不是先删后建。**
             //
-            // scheduleJob 在 Job 与 Trigger 都存在时会抛 ObjectAlreadyExistsException；
-            // 而先 deleteJob(真) 会连 Job 一起删。分两步才能正确处理
-            // "Job 在但 Trigger 的 cron 变了"这个最常见的编辑场景。
-            if (scheduler.checkExists(jobKey(checkId))) {
-                scheduler.deleteJob(jobKey(checkId));
+            // 先 deleteJob 再 scheduleJob 有一个真实的失败形态：
+            // 如果那一刻 Job 正在被 Worker 执行（或刚触发、事务未提交），
+            // deleteJob 会成功而 scheduleJob 因为 Job 仍被占用而**静默不生效**。
+            // 实测踩到：日志打出了"已同步 cron=0 0 6 * * ?"，
+            // 而 Quartz 表里还是旧的 `0 * * * * ?`——**没有任何错误日志**。
+            //
+            // rescheduleJob 是原子的：换 Trigger 而不动 Job，
+            // 正在执行的那次不受影响，下一次按新 cron 走。
+            if (scheduler.checkExists(triggerKey(checkId))) {
+                // **只换 Trigger，不动 JobDetail。**
+                //
+                // 曾经试图 addJob(job, replace=true) 先更新 JobDetail，报
+                // 「Jobs added with no trigger must be durable」——单独 addJob
+                // 的 Job 必须是 durable，而 durable 的 Job 在没有 Trigger 时
+                // 会永久驻留（删 Trigger 后删不掉），那不划算。
+                //
+                // 而且没必要：JobData 里只有 checkId，它不会变。
+                // 需要变的是 cron 与时区，而那两样都在 Trigger 上。
+                //
+                // rescheduleJob 是原子的：正在执行的那次不受影响，
+                // 下一次按新 cron 走
+                scheduler.rescheduleJob(triggerKey(checkId), trigger);
+            } else {
+                scheduler.scheduleJob(job, trigger);
             }
-            scheduler.scheduleJob(job, trigger);
 
             // 停用的检查：Job 建出来但立刻暂停。
             // 不建 Job 的话，重新启用时需要额外的"补建"逻辑，
@@ -310,7 +328,43 @@ public class CheckScheduleService {
         if (p.length != 6) {
             return springCron;   // 段数不对时交给 Quartz 自己报错
         }
-        if ("*".equals(p[3]) && "*".equals(p[5])) {
+
+        // **Quartz 的硬性约束：日与周不能同时被指定。**
+        //
+        // 它的两条报错都源于同一个限制，只是措辞不同：
+        //   "Support for specifying both a day-of-week AND a day-of-month
+        //    parameter is not implemented"
+        //
+        // 而 Spring 的 CronExpression 允许两者同时为 *，只在"两个都非 *"
+        // 时才模糊。所以规则是：
+        //
+        //   · 周是 *        → 周改 ?   （按日执行，最常见）
+        //   · 日是 * 且周非 * → 日改 ?   （按周执行）
+        //   · 两个都非 *     → 保留日，周改 ?（按日执行；这种写法本身有歧义）
+        String dom = p[3];
+        String dow = p[5];
+
+        // 已经是 Quartz 写法（有一个是 ?）：原样返回。
+        // 不判这一条的话 `0 30 6 * * ?` 会走进下面的"日改 ?"分支，
+        // 变成 `0 30 6 ? * ?`——两个都是 ?，Quartz 同样拒绝
+        if ("?".equals(dom) || "?".equals(dow)) {
+            return springCron;
+        }
+
+        boolean domWild = "*".equals(dom);
+        boolean dowWild = "*".equals(dow);
+
+        // **Quartz 的硬性约束：日与周不能同时被指定。**
+        //   两个都 *        → 周改 ?（按日执行，最常见）
+        //   日 * 且周有值    → 日改 ?（按周执行）
+        //   日有值 且周 *    → 周改 ?（按月/日执行）
+        //   两个都有值      → 周改 ?（按日执行；这种写法本身有歧义，
+        //                     而用户配具体日期时通常更在意"几号"）
+        if (dowWild) {
+            p[5] = "?";
+        } else if (domWild) {
+            p[3] = "?";
+        } else {
             p[5] = "?";
         }
         return String.join(" ", p);

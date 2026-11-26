@@ -50,17 +50,22 @@ class CheckScheduleServiceTest {
     }
 
     @Test
-    @DisplayName("★ 已存在时先删再建（cron 变更的唯一正确做法）")
-    void replacesExistingJob() throws SchedulerException {
+    @DisplayName("★ 已有 Trigger 时用 rescheduleJob，不删 Job")
+    void reschedulesExistingTrigger() throws SchedulerException {
         Scheduler scheduler = mock(Scheduler.class);
-        when(scheduler.checkExists(any(org.quartz.JobKey.class))).thenReturn(true);
+        // Trigger 已存在
+        when(scheduler.checkExists(any(org.quartz.JobKey.class))).thenReturn(false);
+        when(scheduler.checkExists(any(TriggerKey.class))).thenReturn(true);
 
         service(scheduler).sync(7, "{\"cron\":\"0 0 6 * * *\",\"timezone\":\"Asia/Shanghai\"}", true);
 
-        var inOrder = inOrder(scheduler);
-        inOrder.verify(scheduler).deleteJob(any(org.quartz.JobKey.class));
-        inOrder.verify(scheduler).scheduleJob(any(org.quartz.JobDetail.class),
-                any(org.quartz.Trigger.class));
+        // **不能 deleteJob**：那一刻 Job 可能正被 Worker 执行，
+        // 删了之后 scheduleJob 会静默失败
+        verify(scheduler, never()).deleteJob(any(org.quartz.JobKey.class));
+        // **不能 addJob**：Quartz 要求单独 add 的 Job 必须 durable，
+        // 而 durable Job 在没有 Trigger 时会永久驻留。JobData 里只有 checkId，不需要更新
+        verify(scheduler, never()).addJob(any(org.quartz.JobDetail.class), anyBoolean());
+        verify(scheduler).rescheduleJob(any(TriggerKey.class), any(org.quartz.Trigger.class));
     }
 
     @Test
@@ -92,11 +97,15 @@ class CheckScheduleServiceTest {
     @DisplayName("★ Spring 的 * * * 转成 Quartz 的 * * ?")
     void convertsToQuartzCron() {
         assertEquals("0 30 8 * * ?", CheckScheduleService.toQuartzCron("0 30 8 * * *"));
-        // 日或周有具体值时不动
-        assertEquals("0 0 6 * * MON", CheckScheduleService.toQuartzCron("0 0 6 * * MON"));
-        assertEquals("0 0 6 1 * *", CheckScheduleService.toQuartzCron("0 0 6 1 * *"));
+        // 周有值、日是 * → 日改 ?
+        assertEquals("0 0 6 ? * MON", CheckScheduleService.toQuartzCron("0 0 6 * * MON"),
+                "Quartz 不接受日与周同时指定");
+        // 日有值、周是 * → 周改 ?
+        assertEquals("0 0 6 1 * ?", CheckScheduleService.toQuartzCron("0 0 6 1 * *"));
         // 已经是 ? 的原样返回
         assertEquals("0 30 6 * * ?", CheckScheduleService.toQuartzCron("0 30 6 * * ?"));
+        // 两个都指定 → 保留日，周改 ?
+        assertEquals("0 0 6 15 * ?", CheckScheduleService.toQuartzCron("0 0 6 15 * MON"));
     }
 
     @Test
