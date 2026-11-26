@@ -81,6 +81,13 @@ export interface Check {
   source: string
   /** 配置解析失败时的说明；正常为 null */
   parseError: string | null
+  /**
+   * 执行计划 JSON：`{cron, timezone, windowOffset}`。
+   *
+   * 编辑时必须回填 —— 不回填的话保存会用默认值覆盖，
+   * 而界面上看不出"我的 cron 被改回去了"。
+   */
+  scheduleJson: string | null
 }
 
 export interface RunResult {

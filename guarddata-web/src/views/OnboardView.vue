@@ -33,6 +33,8 @@ import type {
   SuggestedCheck,
 } from '../api/types'
 import AsyncBlock from '../components/AsyncBlock.vue'
+import ScheduleEditor from '../components/ScheduleEditor.vue'
+import { DEFAULT_CRON, type ScheduleValue } from '../components/schedule'
 
 const router = useRouter()
 
@@ -120,7 +122,17 @@ const filteredTables = computed(() => {
     t.name.toLowerCase().includes(q) || (t.comment ?? '').toLowerCase().includes(q))
 })
 
-const cron = computed(() => '0 0 6 * * *')
+/**
+ * 执行计划。接入时给所有勾选的检查用同一份——
+ * 同一张表的检查通常该同时跑（错开只会让排查时对不上时间）。
+ *
+ * 想给某条检查单独设计划，接入后到「检查」页编辑它。
+ */
+const schedule = ref<ScheduleValue>({
+  cron: DEFAULT_CRON,
+  timezone: 'Asia/Shanghai',
+  windowOffset: -1,
+})
 
 onMounted(async () => {
   try {
@@ -213,11 +225,8 @@ function toDraft(s: SuggestedCheck): CheckDraft {
     }),
     detectJson: JSON.stringify({ mode: 'AUTO' }),
     caliber: s.caliber,
-    scheduleJson: JSON.stringify({
-      cron: cron.value,
-      timezone: 'Asia/Shanghai',
-      windowOffset: -1,
-    }),
+    // 本次接入的全部检查共用同一份计划
+    scheduleJson: JSON.stringify(schedule.value),
   }
 }
 
@@ -609,24 +618,11 @@ function fmtRatio(v: number): string {
             <h2 class="card-title">执行计划</h2>
           </div>
         <div class="card-body">
-          <dl class="meta">
-            <div>
-              <dt>时间</dt>
-              <dd class="mono">每天 06:00（Asia/Shanghai）</dd>
-            </div>
-            <div>
-              <dt>业务时间</dt>
-              <dd>检查前一天的分区</dd>
-            </div>
-            <div>
-              <dt>cron</dt>
-              <dd class="mono">{{ cron }}</dd>
-            </div>
-          </dl>
+          <ScheduleEditor v-model="schedule" />
           <p class="field-note">
-            cron 是 6 段（秒 分 时 日 月 周），不是 Unix 的 5 段。
+            这里设的计划会应用到本次接入的**全部 {{ checkedCount }} 条检查**。
+            想给某条单独设计划，接入后到「检查」页编辑它。
           </p>
-        
         </div>
       </section>
 

@@ -32,7 +32,15 @@ public class CheckService {
      */
     public record View(long id, long tableId, String name, String kind, String columnName,
                        String metricJson, String detectJson, String caliber, String severity,
-                       boolean enabled, String source, String parseError) {
+                       boolean enabled, String source, String parseError,
+                       /**
+                        * 执行计划 JSON：{@code {cron, timezone, windowOffset}}。
+                        *
+                        * <p><b>必须返回</b>——前端编辑时要靠它回填。
+                        * 不返回的话每次保存都会用默认值覆盖自定义 cron，
+                        * 而界面上看不出"我的计划被改回去了"。
+                        */
+                       String scheduleJson) {
     }
 
     public List<View> listByTable(long tableId) {
@@ -50,6 +58,6 @@ public class CheckService {
     private static View toView(CheckRow r) {
         return new View(r.id(), r.tableId(), r.name(), r.kind(), r.columnName(),
                 r.metricJson(), r.detectJson(), r.caliber(), r.severity(),
-                r.enabled(), r.source(), null);
+                r.enabled(), r.source(), null, r.scheduleJson());
     }
 }

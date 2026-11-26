@@ -25,6 +25,7 @@ import { formatTime, verdictStyle } from '../api/verdict'
 import AsyncBlock from '../components/AsyncBlock.vue'
 import BaselineChart from '../components/BaselineChart.vue'
 import CheckForm from '../components/CheckForm.vue'
+import Modal from '../components/Modal.vue'
 import Pagination from '../components/Pagination.vue'
 import StatusBadge from '../components/StatusBadge.vue'
 
@@ -44,6 +45,21 @@ const notice = ref('')
 const lastRuns = ref<Record<number, RunResult>>({})
 /** 表单状态：null=不显示；'new'=新建；Check=编辑 */
 const formState = ref<'new' | Check | null>(null)
+
+/**
+ * 表单组件的引用。
+ *
+ * 保存按钮在 Modal 的 footer 槽里，拿不到 form 的 submit 事件，
+ * 所以通过 ref 调子组件的 save()。
+ */
+const checkFormRef = ref<{ save: () => Promise<void>; busy: boolean } | null>(null)
+
+/** 弹窗底部按钮的忙碌态：跟随子组件，避免两处状态不一致。 */
+const formBusy = computed(() => checkFormRef.value?.busy ?? false)
+
+async function submitForm() {
+  await checkFormRef.value?.save()
+}
 
 /**
  * 基线视图：当前展开走势的那条检查。
@@ -606,13 +622,44 @@ function tableTitle(t: GuardTable): string {
           </div>
         </div>
 
-        <CheckForm
-          v-if="formState && selectedTable"
-          :table="selectedTable"
-          :editing="formState === 'new' ? null : formState"
-          @saved="onSaved"
-          @cancel="formState = null"
-        />
+        <!--
+          检查表单做成弹窗。
+          
+          内联时它会插在工具栏与卡片列表之间，把列表顶下去——
+          保存完页面跳一下，而人在填表时看不到自己要对照的那几条检查。
+          弹窗把「正在编辑」与「已有列表」分成两层，列表留在背景里可对照。
+        -->
+        <Modal
+          :open="formState !== null"
+          :title="formState === 'new' ? '新增检查' : `编辑检查：${(formState as Check)?.name ?? ''}`"
+          max-width="820px"
+          @close="formState = null"
+        >
+          <CheckForm
+            v-if="formState && selectedTable"
+            ref="checkFormRef"
+            :table="selectedTable"
+            :editing="formState === 'new' ? null : formState"
+            @saved="onSaved"
+            @cancel="formState = null"
+          />
+          <template #footer>
+            <div class="modal-foot">
+              <button
+                class="act"
+                type="button"
+                :disabled="formBusy"
+                @click="formState = null"
+              >取消</button>
+              <button
+                class="act act-primary"
+                type="button"
+                :disabled="formBusy"
+                @click="submitForm"
+              >{{ formBusy ? '保存中…' : (formState === 'new' ? '创建检查' : '保存') }}</button>
+            </div>
+          </template>
+        </Modal>
 
 
         <AsyncBlock
@@ -1361,6 +1408,14 @@ function tableTitle(t: GuardTable): string {
 }
 
 /* ── 检查区的工具栏（与「用户」页的 table-card 同构） ── */
+/* 弹窗底部：右对齐的两个按钮 */
+.modal-foot {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 2px;
+}
+
 .check-card {
   margin-bottom: var(--space-3);
   background: var(--surface);
@@ -1503,6 +1558,14 @@ function tableTitle(t: GuardTable): string {
 .cards {
   display: grid;
   gap: var(--space-3);
+}
+
+/* 弹窗底部：右对齐的两个按钮 */
+.modal-foot {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 2px;
 }
 
 .check-card {

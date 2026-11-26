@@ -161,6 +161,8 @@ public class CheckSaveService {
             throw new BusinessException(40000, e.getMessage());
         }
 
+        validateSchedule(req.scheduleJson());
+
         TableRow table = tableMapper.selectById(req.tableId());
         if (table == null) {
             throw new BusinessException(40400, "表不存在：id=" + req.tableId());
@@ -321,5 +323,47 @@ public class CheckSaveService {
 
     private static String blankToNull(String v) {
         return v == null || v.isBlank() ? null : v;
+    }
+
+    /**
+     * 校验执行计划。
+     *
+     * <h2>为什么必须校验 cron 段数</h2>
+     *
+     * <p>Spring 的 {@code CronExpression.parse} 要求 **6 段**。而五段式
+     * （Unix 惯例）**不会报错**——它只是永远不匹配，于是检查永不触发，
+     * 而界面上一切正常。这是本项目最忌讳的失败形态。
+     *
+     * <p>前端也校验（{@code ScheduleEditor}），但 API 可以被直接调；
+     * 两处都拦才是真的拦住了。
+     */
+    private static void validateSchedule(String scheduleJson) {
+        if (scheduleJson == null || scheduleJson.isBlank()) {
+            return;   // null = 用默认值，允许
+        }
+        String cron;
+        try {
+            var node = new tools.jackson.databind.ObjectMapper().readTree(scheduleJson);
+            cron = node.path("cron").asString("");
+        } catch (RuntimeException e) {
+            throw new BusinessException(40000, "scheduleJson 不是合法 JSON：" + e.getMessage());
+        }
+        if (cron.isBlank()) {
+            throw new BusinessException(40000, "scheduleJson 缺少 cron");
+        }
+
+        String[] parts = cron.trim().split("\\s+");
+        if (parts.length != 6) {
+            throw new BusinessException(40000,
+                    "cron 必须是 6 段（秒 分 时 日 月 周），当前 " + parts.length + " 段："
+                            + cron + "。五段式不会报错，但检查将永远不会触发");
+        }
+        // 用 Spring 自己的解析器做语法校验——它接受什么就是运行时接受什么，
+        // 自己写一套正则迟早与它不一致
+        try {
+            org.springframework.scheduling.support.CronExpression.parse(cron);
+        } catch (IllegalArgumentException e) {
+            throw new BusinessException(40000, "cron 不合法：" + e.getMessage());
+        }
     }
 }

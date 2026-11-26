@@ -24,6 +24,8 @@ import type {
   MetricTypeName,
   PeriodCompareName,
 } from '../api/types'
+import ScheduleEditor from './ScheduleEditor.vue'
+import { DEFAULT_CRON, type ScheduleValue } from './schedule'
 
 const props = defineProps<{
   table: GuardTable
@@ -66,6 +68,18 @@ const form = reactive({
   periodOffsetDays: '' as string,
 })
 
+/**
+ * 执行计划。
+ *
+ * 与其它字段分开存：它是**对象**而不是字符串，直接塞进 reactive 的
+ * 扁平表单会让 v-model 变成"改一个字段要重建整个对象"。
+ */
+const schedule = ref<ScheduleValue>({
+  cron: DEFAULT_CRON,
+  timezone: 'Asia/Shanghai',
+  windowOffset: -1,
+})
+
 /** 需要选列的指标类型。 */
 const needsColumn = computed(() =>
   ['NULL_RATE', 'DISTINCT_COUNT', 'ENUM_SET'].includes(form.metricType))
@@ -103,6 +117,20 @@ watch(() => props.editing, (c) => {
       ? '' : String(detect.periodOffsetDays)
     form.periodChangeThreshold = String(
       detect.periodChangeThreshold == null ? 30 : detect.periodChangeThreshold * 100)
+
+    // 执行计划：老记录可能没有 scheduleJson（更早版本），用默认值
+    if (c.scheduleJson) {
+      try {
+        const sch = JSON.parse(c.scheduleJson) as Partial<ScheduleValue>
+        schedule.value = {
+          cron: sch.cron ?? DEFAULT_CRON,
+          timezone: sch.timezone ?? 'Asia/Shanghai',
+          windowOffset: sch.windowOffset ?? -1,
+        }
+      } catch {
+        schedule.value = { cron: DEFAULT_CRON, timezone: 'Asia/Shanghai', windowOffset: -1 }
+      }
+    }
   } catch {
     // 配置损坏时留空表单，让人重填而不是带错值保存
     notice.value = '原配置无法解析，已清空表单'
@@ -126,6 +154,9 @@ function buildRequest(): CheckSaveRequest {
       ? Number(form.periodOffsetDays) : null,
     direction: form.direction,
     caliber: form.caliber.trim(),
+    // **必须传**：不传时后端会用默认值覆盖——编辑一条本来有自定义计划的检查，
+    // 保存后它就变回每天 06:00 了，而界面上没有任何提示
+    scheduleJson: JSON.stringify(schedule.value),
   }
 }
 
@@ -142,6 +173,12 @@ const effectiveOffset = computed(() => {
   return form.periodCompare === 'YOY' ? 7 : 1
 })
 
+/**
+ * 保存。
+ *
+ * 由父组件的弹窗底部按钮通过 ref 调用——按钮在 Modal 的 footer 槽里，
+ * 不在本组件的 DOM 内，所以不能靠 form 的 submit 事件。
+ */
 async function save() {
   busy.value = true
   notice.value = ''
@@ -159,14 +196,12 @@ async function save() {
     busy.value = false
   }
 }
+// 弹窗模式下，保存按钮在父组件的 footer 槽里
+defineExpose({ save, busy })
 </script>
 
 <template>
   <form class="check-form" @submit.prevent="save">
-    <h3 class="check-form__title">
-      {{ editing ? `编辑检查：${editing.name}` : '新增检查' }}
-    </h3>
-
     <p v-if="notice" class="note note-danger">{{ notice }}</p>
 
     <div class="grid">
@@ -318,14 +353,21 @@ async function save() {
       </label>
     </div>
 
-    <div class="actions">
-      <button class="btn btn-primary" type="submit" :disabled="busy">
-        {{ busy ? '保存中…' : (editing ? '保存' : '创建检查') }}
-      </button>
-      <button class="btn btn-quiet" type="button" :disabled="busy" @click="emit('cancel')">
-        取消
-      </button>
-    </div>
+    <!--
+      执行计划。
+      
+      放在字段区之后、动作之前：它是"这条检查什么时候跑"，
+      与人填的业务配置是两件事，但同属这条检查的属性。
+    -->
+    <section class="sched-section">
+      <h4 class="sched-section__title">
+        执行计划
+        <span class="sched-section__hint">什么时候跑、跑哪一天的分区</span>
+      </h4>
+      <ScheduleEditor v-model="schedule" />
+    </section>
+
+
   </form>
 </template>
 
@@ -388,5 +430,25 @@ textarea.input {
   margin-top: var(--space-4);
   padding-top: var(--space-3);
   border-top: 1px solid var(--line);
+}
+.sched-section {
+  margin-top: var(--space-4);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--line);
+}
+
+.sched-section__title {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+  font-size: var(--text-sm);
+  font-weight: 650;
+}
+
+.sched-section__hint {
+  font-size: var(--text-xs);
+  font-weight: 400;
+  color: var(--ink-faint);
 }
 </style>
