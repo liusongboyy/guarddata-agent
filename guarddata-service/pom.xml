@@ -38,6 +38,18 @@
         </dependency>
 
         <!--
+          Quartz。检查调度用它，而不是 @Scheduled 轮询。
+
+          **用 JDBC JobStore（持久化）**：Trigger 必须落库才能跨重启生效。
+          纯内存的 RAMJobStore 重启后所有计划消失，而症状是"改完计划重启
+          服务就不再执行了"——那是很难与"计划没保存"区分的一类失败。
+        -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-quartz</artifactId>
+        </dependency>
+
+        <!--
           agentscope：只用来写"可能原因"的措辞。
 
           **判定与校验全在 engine**（HypothesisWriter / NumberWhitelist /

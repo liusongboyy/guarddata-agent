@@ -14,6 +14,30 @@ spring:
       maximum-pool-size: 10
       pool-name: guard-service-pool
 
+  # Quartz：检查调度的执行器，Trigger 持久化在 MySQL
+  quartz:
+    job-store-type: jdbc
+    # **不自动建表**：生产账号通常没有 DDL 权限，且 Quartz 的官方脚本
+    # 是 DROP + CREATE（不可重复执行）。表由 sql/11-quartz-tables.sql 建
+    jdbc:
+      initialize-schema: never
+    properties:
+      org.quartz.scheduler.instanceName: guarddata
+      org.quartz.scheduler.instanceId: AUTO
+      org.quartz.jobStore.class: org.springframework.scheduling.quartz.LocalDataSourceJobStore
+      org.quartz.jobStore.driverDelegateClass: org.quartz.impl.jdbcjobstore.StdJDBCDelegate
+      org.quartz.jobStore.tablePrefix: QRTZ_
+      org.quartz.jobStore.isClustered: true
+      # 集群检查间隔：多实例时靠它判断哪个实例还活着（毫秒）
+      org.quartz.jobStore.clusterCheckinInterval: 20000
+      # misfire 阈值：超过它才走 misfire 策略
+      org.quartz.jobStore.misfireThreshold: 60000
+      org.quartz.threadPool.class: org.quartz.simpl.SimpleThreadPool
+      # **线程数刻意少**：检查是串行的数据库操作，线程多了只会
+      # 同时向业务库发查询。串行是最强的限流（与 ADR-0003 同方向）
+      org.quartz.threadPool.threadCount: 2
+      org.quartz.threadPool.threadPriority: 5
+
   data:
     redis:
       host: ${REDIS_HOST:127.0.0.1}

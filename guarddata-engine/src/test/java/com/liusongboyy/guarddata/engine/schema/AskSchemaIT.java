@@ -103,6 +103,7 @@ class AskSchemaIT {
         runScript(c, "08-fix-column-ordinal.sql");
         runScript(c, "09-enum-set-snapshot.sql");
         runScript(c, "10-normalize-schedule.sql");
+        runScript(c, "11-quartz-tables.sql");
     }
 
     @Test

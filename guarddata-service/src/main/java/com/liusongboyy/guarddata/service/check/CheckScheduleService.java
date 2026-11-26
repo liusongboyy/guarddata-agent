@@ -1,0 +1,318 @@
+package com.liusongboyy.guarddata.service.check;
+
+import com.liusongboyy.guarddata.common.core.exception.BusinessException;
+import org.quartz.CronScheduleBuilder;
+import org.quartz.CronTrigger;
+import org.quartz.JobBuilder;
+import org.quartz.JobDetail;
+import org.quartz.JobKey;
+import org.quartz.ObjectAlreadyExistsException;
+import org.quartz.Scheduler;
+import org.quartz.SchedulerException;
+import org.quartz.Trigger;
+import org.quartz.TriggerBuilder;
+import org.quartz.TriggerKey;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.TimeZone;
+
+/**
+ * 检查的执行计划——读写 Quartz。
+ *
+ * <h2>为什么走 Scheduler API 而不是直接改 QRTZ_ 表</h2>
+ *
+ * <p>配置确实存在 Quartz 的表里（JDBC JobStore），但**必须通过
+ * {@link Scheduler} 读写**。Quartz 在内存里维护着
+ * {@code NEXT_FIRE_TIME} / {@code TRIGGER_STATE} / 行锁，
+ * 直接 {@code UPDATE QRTZ_CRON_TRIGGERS} 会让库与内存不一致——
+ * 症状是"改了计划不生效"或"触发器无故消失"，而两者都不报错。
+ *
+ * <p>Quartz 官方文档对此的措辞是"running schedulers must not be modified
+ * directly in the database"。
+ *
+ * <h2>命名约定</h2>
+ *
+ * <p>一个检查 = 一个 Job + 一个 Trigger，名字都由 checkId 派生：
+ * <ul>
+ *   <li>Job: {@code check-<id>}，group {@code guard-check}</li>
+ *   <li>Trigger: {@code trigger-<id>}，group {@code guard-check}</li>
+ * </ul>
+ * 用 id 而不是检查名：检查名可以改，而 JobKey 改了等于新建一个 Job，
+ * 旧的 Trigger 会留在库里变成孤儿。
+ */
+@Service
+public class CheckScheduleService {
+
+    private static final Logger log = LoggerFactory.getLogger(CheckScheduleService.class);
+
+    /** Job 与 Trigger 的组名。集中在这里，改一处即可。 */
+    static final String GROUP = "guard-check";
+
+    private final Scheduler scheduler;
+    private final ObjectMapper json;
+    private final CheckMapper checkMapper;
+
+    public CheckScheduleService(Scheduler scheduler, ObjectMapper json,
+                                CheckMapper checkMapper) {
+        this.scheduler = scheduler;
+        this.json = json;
+        this.checkMapper = checkMapper;
+    }
+
+    static JobKey jobKey(long checkId) {
+        return JobKey.jobKey("check-" + checkId, GROUP);
+    }
+
+    static TriggerKey triggerKey(long checkId) {
+        return TriggerKey.triggerKey("trigger-" + checkId, GROUP);
+    }
+
+    /**
+     * 把一条检查的计划同步进 Quartz。
+     *
+     * <p>**幂等**：已存在就覆盖。保存检查时无条件调它即可，
+     * 不需要在调用点判断"是新建还是编辑"。
+     *
+     * @param checkId     检查 id
+     * @param scheduleJson 执行计划；null 用默认（每天 06:00）
+     * @param enabled     检查是否启用。停用的检查会暂停它的 Trigger
+     */
+    public void sync(long checkId, String scheduleJson, boolean enabled) {
+        Schedule s = parse(scheduleJson);
+
+        JobDetail job = JobBuilder.newJob(CheckRunJob.class)
+                .withIdentity(jobKey(checkId))
+                .usingJobData(CheckRunJob.KEY_CHECK_ID, checkId)
+                .withDescription("数据质量检查 #" + checkId)
+                .build();
+
+        CronTrigger trigger = TriggerBuilder.newTrigger()
+                .withIdentity(triggerKey(checkId))
+                .forJob(job)
+                .withSchedule(CronScheduleBuilder
+                        .cronSchedule(s.cron())
+                        // 时区显式给：不设的话用 JVM 默认，而服务器时区与
+                        // 用户配置的时区不一致时，表现为"检查在凌晨三点跑"
+                        .inTimeZone(TimeZone.getTimeZone(s.zone()))
+                        // misfire：错过的触发**立即补一次**而不是全丢。
+                        // 检查是"补跑覆盖"的（gd_check_run 唯一键），
+                        // 补跑一次没有副作用；而 DO_NOTHING 会让停电后
+                        // 那天的数据永远没人看过
+                        .withMisfireHandlingInstructionFireAndProceed())
+                .build();
+
+        try {
+            // **先删后建，而不是 scheduleJob 覆盖。**
+            //
+            // scheduleJob 在 Job 与 Trigger 都存在时会抛 ObjectAlreadyExistsException；
+            // 而先 deleteJob(真) 会连 Job 一起删。分两步才能正确处理
+            // "Job 在但 Trigger 的 cron 变了"这个最常见的编辑场景。
+            if (scheduler.checkExists(jobKey(checkId))) {
+                scheduler.deleteJob(jobKey(checkId));
+            }
+            scheduler.scheduleJob(job, trigger);
+
+            // 停用的检查：Job 建出来但立刻暂停。
+            // 不建 Job 的话，重新启用时需要额外的"补建"逻辑，
+            // 而那种"状态与配置不同步"正是最难查的一类问题
+            if (!enabled) {
+                scheduler.pauseTrigger(triggerKey(checkId));
+            }
+            log.info("已同步检查 {} 的计划：cron={} tz={} 启用={}",
+                    checkId, s.cron(), s.zone(), enabled);
+        } catch (SchedulerException e) {
+            // 同步失败不该让"保存检查"整体失败——配置已经存进 gd_check 了。
+            // 但要明确记下：这时 Quartz 与配置不一致，需要重新保存或重启修复
+            log.error("同步检查 {} 的计划失败（配置已保存，Quartz 未更新）：{}",
+                    checkId, e.getMessage());
+        }
+    }
+
+    /** 删除一条检查的计划。检查被删时调用，否则会留下一个空跑的 Job。 */
+    public void remove(long checkId) {
+        try {
+            boolean deleted = scheduler.deleteJob(jobKey(checkId));
+            if (deleted) {
+                log.info("已删除检查 {} 的调度", checkId);
+            }
+        } catch (SchedulerException e) {
+            log.warn("删除检查 {} 的调度失败：{}", checkId, e.getMessage());
+        }
+    }
+
+    /**
+     * 启动时的全量对账。
+     *
+     * <p>数据库才是配置的事实来源。Quartz 表里可能有：
+     * <ul>
+     *   <li>检查已删但 Job 还在（孤儿）→ 删掉</li>
+     *   <li>检查改了但 Job 没更新（例如直接改库）→ 覆盖</li>
+     *   <li>检查新建但 Job 没建（例如上次同步失败）→ 补建</li>
+     * </ul>
+     *
+     * @return 对账统计
+     */
+    public ReconcileResult reconcile() {
+        List<CheckRow> checks = checkMapper.selectAllEnabled();
+        Set<Long> alive = new HashSet<>();
+        int synced = 0;
+
+        for (CheckRow c : checks) {
+            alive.add(c.id());
+            sync(c.id(), c.scheduleJson(), c.enabled());
+            synced++;
+        }
+
+        // 清理孤儿
+        int orphans = 0;
+        try {
+            for (String group : scheduler.getJobGroupNames()) {
+                if (!GROUP.equals(group)) {
+                    continue;
+                }
+                for (JobKey key : scheduler.getJobKeys(
+                        org.quartz.impl.matchers.GroupMatcher.jobGroupEquals(group))) {
+                    long id = idOf(key);
+                    if (id > 0 && !alive.contains(id)) {
+                        scheduler.deleteJob(key);
+                        orphans++;
+                    }
+                }
+            }
+        } catch (SchedulerException e) {
+            log.warn("清理孤儿调度失败：{}", e.getMessage());
+        }
+
+        log.info("调度对账完成：同步 {} 条检查，清理 {} 个孤儿 Job", synced, orphans);
+        return new ReconcileResult(synced, orphans);
+    }
+
+    /** 对账统计。 */
+    public record ReconcileResult(int synced, int orphansRemoved) {
+    }
+
+    /**
+     * 某个检查的下次触发时间。
+     *
+     * <p>管理台要显示它——"这条检查什么时候会跑"是配置页该回答的问题，
+     * 而只有 Quartz 知道答案（它算了 misfire、时区、cron 的下一次）。
+     */
+    public Date nextFireTime(long checkId) {
+        try {
+            Trigger t = scheduler.getTrigger(triggerKey(checkId));
+            return t == null ? null : t.getNextFireTime();
+        } catch (SchedulerException e) {
+            log.debug("读取检查 {} 的下次触发时间失败：{}", checkId, e.getMessage());
+            return null;
+        }
+    }
+
+    /** 触发器的状态（NORMAL / PAUSED / …）。查不到时返回 null。 */
+    public String triggerState(long checkId) {
+        try {
+            return scheduler.getTriggerState(triggerKey(checkId)).name();
+        } catch (SchedulerException e) {
+            return null;
+        }
+    }
+
+    /** 立即执行一次（不改变 cron）。管理台的「立即执行」走这条路。 */
+    public void triggerNow(long checkId) {
+        try {
+            if (!scheduler.checkExists(jobKey(checkId))) {
+                throw new BusinessException(40902,
+                        "检查 " + checkId + " 还没有调度记录，请先保存一次");
+            }
+            scheduler.triggerJob(jobKey(checkId));
+        } catch (SchedulerException e) {
+            throw new BusinessException(50000, "触发失败：" + e.getMessage());
+        }
+    }
+
+    // ── 内部 ──
+
+    /** 从 JobKey 里解出 checkId（`check-42` → 42）。解不出返回 -1。 */
+    private static long idOf(JobKey key) {
+        String name = key.getName();
+        if (!name.startsWith("check-")) {
+            return -1;
+        }
+        try {
+            return Long.parseLong(name.substring("check-".length()));
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    /** 解析执行计划。无法解析时用默认值——不让一条坏配置让检查彻底不跑。 */
+    Schedule parse(String scheduleJson) {
+        if (scheduleJson == null || scheduleJson.isBlank()) {
+            return new Schedule("0 0 6 * * ?", "Asia/Shanghai");
+        }
+        try {
+            JsonNode node = json.readTree(scheduleJson);
+            String cron = node.path("cron").asString("");
+            String tz = node.path("timezone").asString("");
+            if (cron.isBlank()) {
+                return new Schedule("0 0 6 * * ?", "Asia/Shanghai");
+            }
+            if (tz.isBlank()) {
+                tz = "Asia/Shanghai";
+            }
+            // 提前校验时区：Quartz 拿到非法时区会在调度时抛，而那时
+            // 错误信息指向 TimeZone 内部，看不出是哪条检查
+            ZoneId.of(tz);
+            return new Schedule(toQuartzCron(cron), tz);
+        } catch (RuntimeException e) {
+            log.warn("执行计划无法解析，按默认每天 06:00 处理：{}", e.getMessage());
+            return new Schedule("0 0 6 * * ?", "Asia/Shanghai");
+        }
+    }
+
+    record Schedule(String cron, String zone) {
+    }
+
+    /**
+     * 把 Spring 风格的 cron 转成 Quartz 能接受的写法。
+     *
+     * <h2>为什么要转</h2>
+     *
+     * <p>两套 cron 在这个位置**不兼容**：Spring 的 {@code CronExpression}
+     * 接受 {@code 0 0 6 * * *}（日与周同时为 {@code *}），而 Quartz
+     * 直接抛 {@code CronExpression '0 0 6 * * *' is invalid}——
+     * 它要求日、周两段**不能同时为 {@code *}**，必须有一个是 {@code ?}。
+     *
+     * <p>而前端生成的是 Spring 风格（{@code ScheduleEditor} 用
+     * {@code 0 mm hh * * *}）。不转换的话，**每一条检查都注册不进 Quartz**，
+     * 而保存检查是成功的——症状是"配了但不跑"。
+     *
+     * <p>实测踩到：老数据本来就是 {@code 0 30 6 * * ?}（Quartz 风格），
+     * 而这次统一成 {@code * * *} 之后反而全都不合法了。
+     *
+     * <h2>转换规则</h2>
+     *
+     * <p>只在「日 = {@code *} 且周 = {@code *}」时把周改成 {@code ?}。
+     * 语义完全等价（Quartz 里 {@code ?} 就是"不指定"），其它情形原样返回——
+     * 日或周有一个是具体值时，两套写法本来就一致。
+     */
+    static String toQuartzCron(String springCron) {
+        String[] p = springCron.trim().split("\\s+");
+        if (p.length != 6) {
+            return springCron;   // 段数不对时交给 Quartz 自己报错
+        }
+        if ("*".equals(p[3]) && "*".equals(p[5])) {
+            p[5] = "?";
+        }
+        return String.join(" ", p);
+    }
+}

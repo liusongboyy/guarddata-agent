@@ -40,11 +40,37 @@ public class CheckSaveService {
     private final TableMapper tableMapper;
     private final MetaReader metaReader;
 
+    /**
+     * 调度同步。
+     *
+     * <p>用 {@code ObjectProvider}：调度器关闭时（默认关闭）这个 Bean 不存在，
+     * 而"没开调度"不该让保存检查报错。
+     */
+    private final org.springframework.beans.factory.ObjectProvider<CheckScheduleService> schedules;
+
     public CheckSaveService(CheckMapper checkMapper, TableMapper tableMapper,
-                            MetaReader metaReader) {
+                            MetaReader metaReader,
+                            org.springframework.beans.factory.ObjectProvider<CheckScheduleService>
+                                    schedules) {
         this.checkMapper = checkMapper;
         this.tableMapper = tableMapper;
         this.metaReader = metaReader;
+        this.schedules = schedules;
+    }
+
+    /**
+     * 把计划同步进 Quartz。
+     *
+     * <p><b>失败只记日志，不抛。</b>配置已经在 gd_check 里了；抛出去会让
+     * "保存检查"整体回滚——而用户最想保住的是**配置**，调度可以补。
+     * 补的路径是启动时的 {@code ScheduleReconciler}。
+     */
+    private void syncSchedule(long checkId, String scheduleJson, boolean enabled) {
+        var svc = schedules.getIfAvailable();
+        if (svc == null) {
+            return;   // 调度器未启用，配置照样存
+        }
+        svc.sync(checkId, scheduleJson, enabled);
     }
 
     /**
@@ -83,6 +109,12 @@ public class CheckSaveService {
         params.put("createdBy", actor);
         checkMapper.insert(params);
         long id = ((Number) params.get("id")).longValue();
+
+        // 同步进 Quartz。**失败不拦保存**——配置已经落库了，
+        // 而启动时的对账会补上（见 ScheduleReconciler）
+        syncSchedule(id, (String) params.get("scheduleJson"),
+                Boolean.TRUE.equals(params.get("enabled")));
+
         log.info("已创建检查 id={} name={} type={}", id, req.name(), req.metricType());
         return id;
     }
@@ -114,6 +146,12 @@ public class CheckSaveService {
         params.put("enabled", req.enabled() == null || req.enabled());
         params.put("updatedBy", actor);
         checkMapper.update(params);
+
+        // **必须同步。** 不在这里同步的话，改了 cron 之后 Quartz 里
+        // 还是旧计划——而那与"没保存成功"看起来一模一样
+        syncSchedule(id, (String) params.get("scheduleJson"),
+                Boolean.TRUE.equals(params.get("enabled")));
+
         log.info("已更新检查 id={}", id);
     }
 
@@ -137,6 +175,13 @@ public class CheckSaveService {
                             .formatted(existing.name(), runs));
         }
         checkMapper.delete(id);
+
+        // 删掉 Quartz 里的 Job，否则它会变成一个永远找不到检查的空跑任务
+        var schedules = this.schedules.getIfAvailable();
+        if (schedules != null) {
+            schedules.remove(id);
+        }
+
         log.info("已删除检查 id={}", id);
     }
 
