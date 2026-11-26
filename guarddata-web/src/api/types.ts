@@ -144,8 +144,49 @@ export interface Attribution {
   status: AttributionStatus
   stopReason: string | null
   findingsJson: string | null
+  /** 模型写的假设。见 {@link HypothesisBundle} */
+  hypothesesJson: string | null
   planJson: string | null
+  /** 写假设用的模型；null 表示未配置（走了降级） */
+  modelKey: string | null
   durationMs: number
+}
+
+/** 假设的强度分档。只有 SUPPORTED 进告警卡片。 */
+export type HypothesisTier = 'SUPPORTED' | 'UNVERIFIED' | 'INSUFFICIENT'
+
+/** 一条假设。 */
+export interface Hypothesis {
+  text: string
+  tier: HypothesisTier
+  tierLabel: string
+}
+
+/** 被丢弃的假设。保留文字与原因——排查"为什么没有假设"要看它。 */
+export interface RejectedHypothesis {
+  text: string
+  rejectedReason: string
+}
+
+/**
+ * `hypotheses_json` 解析后的形状。
+ *
+ * 与后端 {@code AttributionService.hypothesesJson} 对应。
+ */
+export interface HypothesisBundle {
+  modelUsed: boolean
+  items: (Hypothesis | RejectedHypothesis)[]
+  /** 模型不可用时的确定性文本（findings 机械拼接） */
+  fallbackText?: string
+  /** 没有可用假设时的说明：为什么没有 */
+  emptyReason?: string
+}
+
+/** 判断一条 item 是通过的还是被拒的。 */
+export function isRejected(
+  h: Hypothesis | RejectedHypothesis,
+): h is RejectedHypothesis {
+  return 'rejectedReason' in h
 }
 
 /** findings_json 解析后的形状。与 engine 的 Finding 对应。 */

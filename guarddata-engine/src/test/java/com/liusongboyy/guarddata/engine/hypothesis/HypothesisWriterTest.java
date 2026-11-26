@@ -154,6 +154,31 @@ class HypothesisWriterTest {
     }
 
     @Test
+    @DisplayName("★ 可以引用归因阈值 67%——它是算法参数，不是编的数字")
+    void allowsAttributionThreshold() {
+        // 模型解释"为什么另外三个维度没归因到"时会用到阈值。
+        // 不放行的话，这条有价值的补充说明会被整条丢弃
+        var r = HypothesisWriter.write(
+                stub("华东贡献了 82% 的变化；另外三个维度降幅分散，没有单一切片超过 67%"),
+                List.of(L2), CTX, "prompt");
+
+        assertEquals(1, r.hypotheses().size(), "被拒：" + r.rejected());
+        assertTrue(r.hypotheses().get(0).text().contains("67%"));
+    }
+
+    @Test
+    @DisplayName("★ 但阈值附近的其它数字仍会被拦（66% / 68% 都是编的）")
+    void nearThresholdIsStillRejected() {
+        var r = HypothesisWriter.write(
+                stub("华东贡献了 82% 的变化，某切片超过 68%"),
+                List.of(L2), CTX, "prompt");
+
+        assertTrue(r.empty(), "68% 不在白名单里：" + r.hypotheses());
+        assertTrue(r.rejected().get(0).rejectedReason().contains("68"),
+                r.rejected().get(0).rejectedReason());
+    }
+
+    @Test
     @DisplayName("没有 findings → 不产出假设")
     void noFindings() {
         var r = HypothesisWriter.write(stub("x"), List.of(), CTX, "prompt");

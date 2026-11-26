@@ -31,6 +31,21 @@ public final class HypothesisWriter {
     public static final int MAX_HYPOTHESES = 3;
 
     /**
+     * 允许引用的"结构性数字"：归因阈值。
+     *
+     * <p>见 {@link NumberWhitelist#violation(String, List, Set)} 的说明——
+     * 模型会用它解释"为什么那几个维度没归因到"，而那个 67% 是算法参数
+     * 而不是算出来的数，不在 evidence 里。
+     *
+     * <p>常量而不是配置项：阈值目前只有一处定义
+     * （{@code Adtributor.DEFAULT_THRESHOLD}），传进来的话调用方就得
+     * 记得传，而漏传的表现是"一条正确的解释被丢掉"。
+     */
+    private static final java.util.Set<java.math.BigDecimal> STRUCTURAL_NUMBERS =
+            java.util.Set.of(java.math.BigDecimal.valueOf(
+                    com.liusongboyy.guarddata.engine.attribution.Adtributor.DEFAULT_THRESHOLD));
+
+    /**
      * 最近一次模型调用的失败原因。
      *
      * <p>用 ThreadLocal 而不是改返回值：{@link Result} 是给界面用的契约，
@@ -179,7 +194,8 @@ public final class HypothesisWriter {
      */
     static Hypothesis parseOne(String text, List<Finding> findings,
                                ActionabilityChecker.Context context) {
-        Optional<String> numViolation = NumberWhitelist.violation(text, findings);
+        Optional<String> numViolation =
+                NumberWhitelist.violation(text, findings, STRUCTURAL_NUMBERS);
         if (numViolation.isPresent()) {
             return Hypothesis.rejected(text, numViolation.get());
         }

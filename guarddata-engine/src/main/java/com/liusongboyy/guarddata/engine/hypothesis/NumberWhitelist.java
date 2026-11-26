@@ -78,10 +78,40 @@ public final class NumberWhitelist {
      * @return 违规说明；空表示通过
      */
     public static Optional<String> violation(String text, List<Finding> findings) {
+        return violation(text, findings, Set.of());
+    }
+
+    /**
+     * 带"结构性数字"的校验。
+     *
+     * <h2>为什么需要它</h2>
+     *
+     * <p>有些数字**不是业务数据，但确实是本次计算的一部分**。典型是
+     * **归因阈值**（默认 67%）：模型会说「另外三个维度降幅分散，没有单一切片
+     * 超过 67%」——那是完全正确的解释，而 67 不在任何 finding 的 evidence 里
+     * （它是算法参数，不是算出来的数）。
+     *
+     * <p>不放行的话，这条**有价值的补充说明会被整条丢弃**，而它回答的正是
+     * 「为什么那几个维度没归因到」。
+     *
+     * <p>放行它是安全的：阈值是一个**常量**，模型编不出别的值——
+     * 它写 66% 或 68% 仍然会被拦。
+     *
+     * @param structural 额外的允许值（算法参数、结果集规模等）
+     */
+    public static Optional<String> violation(String text, List<Finding> findings,
+                                             Set<BigDecimal> structural) {
         if (text == null || text.isBlank()) {
             return Optional.empty();
         }
         Set<BigDecimal> allowed = allowedNumbers(findings);
+        if (structural != null) {
+            for (BigDecimal b : structural) {
+                // 与 evidence 里的数值同样处理：本体 + 百分比形态
+                allowed.add(b);
+                allowed.add(b.multiply(BigDecimal.valueOf(100)));
+            }
+        }
         List<String> unknown = new ArrayList<>();
 
         // **先挖掉日期段再找数字。** 见 DATE_LIKE 的说明：

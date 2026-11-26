@@ -18,7 +18,7 @@ import {
   type IncidentAction,
 } from '../api/guard'
 import { errorMessage } from '../api/http'
-import type { Anomaly, Attribution, Finding, Incident, IncidentDetail } from '../api/types'
+import type { Anomaly, Attribution, Finding, HypothesisBundle, Incident, IncidentDetail } from '../api/types'
 import {
   attributionStyle,
   confidenceStyle,
@@ -32,6 +32,7 @@ import {
 } from '../api/verdict'
 import AsyncBlock from '../components/AsyncBlock.vue'
 import FindingCard from '../components/FindingCard.vue'
+import HypothesisList from '../components/HypothesisList.vue'
 import StatusBadge from '../components/StatusBadge.vue'
 
 const route = useRoute()
@@ -53,6 +54,22 @@ const findings = computed<Finding[]>(() => {
     return Array.isArray(parsed) ? parsed : []
   } catch {
     return []
+  }
+})
+
+/**
+ * 模型写的假设。
+ *
+ * <p>解析失败时返回 null 而不是空 bundle——界面据此区分
+ * 「没有假设」与「假设数据坏了」，那是两件不同的事。
+ */
+const hypotheses = computed<HypothesisBundle | null>(() => {
+  const raw = attribution.value?.hypothesesJson
+  if (!raw) return null
+  try {
+    return JSON.parse(raw) as HypothesisBundle
+  } catch {
+    return null
   }
 })
 
@@ -399,6 +416,40 @@ const stats = computed(() => {
             </p>
             <p v-else class="note">没有产出可核对的事实。</p>
           </template>
+        </div>
+      </section>
+
+      <!--
+        ── 可能原因 ──
+        放在归因之后：先看"系统算出了什么事实"，再看"模型据此猜的什么"。
+        顺序反过来会让人把假设当成结论。
+      -->
+      <section v-if="attribution && hypotheses" class="table-card" aria-labelledby="hyp-heading">
+        <div class="toolbar">
+          <h2 id="hyp-heading" class="card-title">可能原因</h2>
+          <span class="count">{{ hypotheses.modelUsed ? '模型生成' : '确定性文本' }}</span>
+          <span class="toolbar__spacer" />
+          <!-- 只有"有证据支持"的才进告警卡片，这里说明清楚 -->
+          <span class="hyp-note">仅「有证据支持」的会进告警</span>
+        </div>
+        <div class="hyp-body">
+          <HypothesisList :bundle="hypotheses" />
+        </div>
+      </section>
+
+      <!-- 归因过但假设字段解析失败：说清是数据问题，不是"没有假设" -->
+      <section
+        v-else-if="attribution && attribution.hypothesesJson === null"
+        class="table-card"
+      >
+        <div class="toolbar">
+          <h2 class="card-title">可能原因</h2>
+        </div>
+        <div class="hyp-body">
+          <p class="note">
+            这次归因没有生成假设（可能是更早版本留下的记录）。
+            点「重新归因」会按当前配置重新生成。
+          </p>
         </div>
       </section>
 
