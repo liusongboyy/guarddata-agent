@@ -395,4 +395,44 @@ class BaselineCalculatorTest {
                     () -> BaselineCalculator.compute(List.of(), spec(), null));
         }
     }
+
+    @Nested
+    @DisplayName("给 UI 的一行说明")
+    class Describe {
+
+        @Test
+        @DisplayName("★ 无历史时带分母（验收 A7 的「积累基线中 (0/8)」）")
+        void noneShowsDenominator() {
+            Baseline b = BaselineCalculator.compute(List.of(), spec(), D0);
+            assertTrue(b.describe().contains("/" + spec().minHistoryForMad()),
+                    "没有分母，用户不知道还要等多久：" + b.describe());
+        }
+
+        @Test
+        @DisplayName("★ NAIVE 带分母，且不出现 ± 空值")
+        void naiveKeepsDenominatorAndHidesSigma() {
+            // 实测踩到：历史点从 0 涨到 1 后文案退化成「中心 2484 ± -（1 个历史点）」，
+            // 看起来像算错，而它其实在说"还不够点做 MAD"
+            Baseline b = BaselineCalculator.compute(
+                    series(100, 100), spec(), D0.plusDays(2));
+            assertEquals(BaselineMode.NAIVE, b.mode(), "前置条件：" + b.describe());
+
+            String d = b.describe();
+            assertFalse(d.contains("±"), "NAIVE 没有可信的 σ，不该显示 ±：" + d);
+            assertTrue(d.contains("/" + spec().minHistoryForMad()),
+                    "要给出还差多少：" + d);
+        }
+
+        @Test
+        @DisplayName("MAD 模式下正常显示中心与 σ")
+        void madShowsCenterAndSigma() {
+            Baseline b = BaselineCalculator.compute(
+                    series(100, 102, 98, 101, 99, 100, 101, 99, 100, 98),
+                    spec(), D0.plusDays(10));
+            String d = b.describe();
+            assertTrue(d.contains("中心"), d);
+            assertTrue(d.contains("±"), d);
+            assertFalse(d.contains("± -"), "不该出现空 σ：" + d);
+        }
+    }
 }

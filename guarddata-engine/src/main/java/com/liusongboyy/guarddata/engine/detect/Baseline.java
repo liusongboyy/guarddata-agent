@@ -62,13 +62,35 @@ public record Baseline(
         };
     }
 
-    /** 供 UI 一行显示。 */
+    /**
+     * 供 UI 一行显示。
+     *
+     * <h2>NAIVE 不显示 {@code ± σ}</h2>
+     *
+     * <p>NAIVE 模式下 {@code sigma} 是 {@code NaN}（1–7 个点算出的 σ 不可信，
+     * 见 {@link BaselineCalculator#naiveBaseline}）。直接拼出来会变成
+     * 「中心 2484 ± -（1 个历史点）」——**一个看起来像 bug 的字符串**，
+     * 而它其实在说"还不够点做 MAD"。
+     *
+     * <p>实测踩到：验收 A7 要求 UI 显示「积累基线中 (3/7)」，而历史点
+     * 从 0 涨到 1 之后文案反而退化成"± -"，分母也丢了。用户看到的是
+     * "系统算错了"，而不是"再等 7 天"。
+     *
+     * <p>所以 NAIVE 直接返回 {@code note}——那里写着
+     * 「基线不足（N/目标），只与上一期比」，既带分母又解释了判据。
+     */
     public String describe() {
         if (mode == BaselineMode.NONE) {
             return note.isBlank() ? "无历史" : note;
         }
         if (mode == BaselineMode.FIXED) {
             return "固定阈值";
+        }
+        if (mode == BaselineMode.NAIVE) {
+            // note 带分母（"基线不足（3/8），只与上一期比"）；缺失时才退回兜底
+            return note.isBlank()
+                    ? "基线不足（" + historySize + " 个历史点），只与上一期比"
+                    : note;
         }
         StringBuilder sb = new StringBuilder();
         sb.append("中心 ").append(round(center)).append(" ± ").append(round(sigma));

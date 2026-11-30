@@ -732,6 +732,19 @@ function tableTitle(t: GuardTable): string {
 
               <!-- 执行结果 -->
               <div v-if="lastRun(c)" class="run">
+                <!--
+                  积累基线的进度要显式给出。
+
+                  验收 A7 要求 UI 明确显示「积累基线中 (3/7)」——只说
+                  「积累基线」而不给分母，用户不知道还要等多久，
+                  会以为监控坏了或者这条检查根本没生效。
+                  数据来自基线自身的说明（BaselineCalculator 会写 N/目标）。
+                -->
+                <p v-if="lastRun(c)!.status === 'OBSERVING'" class="run__observing">
+                  <span class="run__observing-label">积累基线中</span>
+                  <span class="run__observing-detail">{{ lastRun(c)!.baselineDesc }}</span>
+                </p>
+
                 <div class="run__facts">
                   <div class="run__fact">
                     <span class="run__label">采集值</span>
@@ -1680,6 +1693,35 @@ function tableTitle(t: GuardTable): string {
   padding: var(--space-3);
   border-radius: var(--radius);
   background: var(--surface-sunk);
+}
+
+/*
+  积累基线中的横幅。
+
+  用中性蓝（--observe 一族）而不是琥珀：这不是警告，
+  是"还在等数据"这一中间态。用警告色会让人以为有问题。
+*/
+.run__observing {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  border-left: 3px solid var(--observe);
+  background: var(--observe-soft);
+}
+
+.run__observing-label {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--observe-ink);
+}
+
+.run__observing-detail {
+  font-size: var(--text-xs);
+  color: var(--ink-faint);
 }
 
 .run__facts {
