@@ -14,6 +14,7 @@ import org.quartz.TriggerBuilder;
 import org.quartz.TriggerKey;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.scheduling.support.CronExpression;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -23,6 +24,7 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.TimeZone;
 
@@ -300,6 +302,78 @@ public class CheckScheduleService {
     record Schedule(String cron, String zone) {
     }
 
+    /** 星期名字，下标与 {@code DayOfWeek.getValue() % 7} 对齐（周日=0）。 */
+    private static final List<String> DOW_NAMES =
+            List.of("SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT");
+
+    /**
+     * 把「周」段的数字写法翻成英文缩写。
+     *
+     * <h2>为什么必须翻</h2>
+     *
+     * <p>两个 cron 方言对星期的编号**完全不同**：
+     *
+     * <pre>
+     *   值   Spring        Quartz
+     *   0    周日           不接受（要求 1–7）
+     *   1    周一           周日
+     *   7    周日           周六
+     * </pre>
+     *
+     * <p>而本项目的分工是「保存时用 Spring 校验、执行时用 Quartz」——
+     * 于是 {@code 0 0 6 ? * 1} 会**保存成功、却跑在周日而不是周一**。
+     * 这正是本项目最忌讳的失败形态：界面一切正常，结果是错的。
+     *
+     * <h2>为什么用「展开成集合」而不是「把数字加一」</h2>
+     *
+     * <p>因为还支持步长与范围。{@code 1/2} 按 Spring 是
+     * 周一、周三、周五、周日；直接映射成 {@code MON/2} 交给 Quartz，
+     * 会从 Quartz 的周一（数字 2）开始每 2 天，得到周一、周三、周五——
+     * **周日被吞掉了**。所以这里借用 Spring 自己的解析器把该段
+     * 实际匹配的星期枚举出来，再写成名字列表，语义逐字保留。
+     *
+     * <h2>含 {@code L} / {@code #} / {@code W} 时不翻</h2>
+     *
+     * <p>这些修饰词依赖底层编号（Spring 的 {@code 6L} 是最后一个周六，
+     * Quartz 的 {@code 6L} 是最后一个周五），枚举展开会把"最后一个"
+     * 这个语义丢掉，反而更糟。这类写法交给保存时的校验去拦。
+     *
+     * @return 没有数字、或含 {@code L/#/W}、或解析失败时原样返回
+     */
+    static String normalizeDow(String dow) {
+        // 没有数字：已经是名字或 * / ?，无需处理
+        if (dow == null || !dow.matches(".*\\d.*")) {
+            return dow;
+        }
+        // 含 L / # / W：语义依赖编号，翻了会丢信息，原样交给校验拦
+        String upper = dow.toUpperCase(Locale.ROOT);
+        if (upper.contains("L") || upper.contains("#") || upper.contains("W")) {
+            return dow;
+        }
+        try {
+            // 用 Spring 自己的解析器枚举一周里实际命中的星期。
+            // 日和月填 ? 与 *，让「周」段是唯一决定因素
+            var expr = CronExpression.parse("0 0 0 ? * " + dow);
+            var t = java.time.ZonedDateTime.of(
+                    2024, 1, 6, 23, 59, 59, 0, java.time.ZoneOffset.UTC);
+            var days = new java.util.LinkedHashSet<String>();
+            // 连取 7 次必然覆盖该段匹配的全部星期（每天最多命中一个）
+            for (int i = 0; i < 7; i++) {
+                t = expr.next(t);
+                if (t == null) {
+                    break;
+                }
+                days.add(DOW_NAMES.get(t.getDayOfWeek().getValue() % 7));
+                t = t.plusSeconds(1);
+            }
+            return days.isEmpty() ? dow : String.join(",", days);
+        } catch (RuntimeException e) {
+            // 解析不了就原样返回，让保存时的校验去报错——
+            // 这里静默改成别的东西比报错更危险
+            return dow;
+        }
+    }
+
     /**
      * 把 Spring 风格的 cron 转成 Quartz 能接受的写法。
      *
@@ -344,11 +418,19 @@ public class CheckScheduleService {
         String dom = p[3];
         String dow = p[5];
 
+        // **先把数字星期翻成英文缩写。** 见 normalizeDow 的说明：
+        // 两套 cron 的数字星期差一天，而「校验用 Spring、执行用 Quartz」，
+        // 不翻的话 `? * 1` 会保存成功、却在错的那天跑
+        p[5] = normalizeDow(dow);
+        dow = p[5];
+
         // 已经是 Quartz 写法（有一个是 ?）：原样返回。
         // 不判这一条的话 `0 30 6 * * ?` 会走进下面的"日改 ?"分支，
         // 变成 `0 30 6 ? * ?`——两个都是 ?，Quartz 同样拒绝
         if ("?".equals(dom) || "?".equals(dow)) {
-            return springCron;
+            // 仍要返回改写后的 p（周段的数字已经翻成名字）。
+            // 直接返回 springCron 会让 `0 0 6 ? * 1` 躲过转换
+            return String.join(" ", p);
         }
 
         boolean domWild = "*".equals(dom);

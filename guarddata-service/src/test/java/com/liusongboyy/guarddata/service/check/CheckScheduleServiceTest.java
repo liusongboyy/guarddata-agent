@@ -109,6 +109,89 @@ class CheckScheduleServiceTest {
     }
 
     @Test
+    @DisplayName("★ 数字星期翻成名字（Spring 0=周日,1=周一,7=周日；Quartz 1=周日）")
+    void normalizesNumericWeekday() {
+        // 实测 Spring：0→周日 1→周一 … 6→周六 7→周日
+        // 实测 Quartz：1→周日 7→周六 0→非法
+        // 不翻的话 `? * 1` 会保存成功、却跑在周日而不是周一
+        assertEquals("SUN", CheckScheduleService.normalizeDow("0"));
+        assertEquals("MON", CheckScheduleService.normalizeDow("1"));
+        assertEquals("SAT", CheckScheduleService.normalizeDow("6"));
+        assertEquals("SUN", CheckScheduleService.normalizeDow("7"),
+                "Spring 的 7 也是周日");
+    }
+
+    @Test
+    @DisplayName("★ 数字范围/列表按 Spring 语义展开，不按 Quartz 重编号")
+    void normalizesNumericRanges() {
+        assertEquals("MON,TUE,WED,THU,FRI", CheckScheduleService.normalizeDow("1-5"));
+        assertEquals("MON,WED,FRI", CheckScheduleService.normalizeDow("1,3,5"));
+    }
+
+    @Test
+    @DisplayName("★ 步长按实际命中的星期展开（直接改写成 MON/2 会吞掉周日）")
+    void expandsNumericStep() {
+        // Spring 的 1/2 = 从周一开始每 2 天 = 周一、周三、周五、周日。
+        // 若改写成 MON/2 交给 Quartz，Quartz 的周一是 2，会得到周一三五，
+        // **周日被吞掉**。所以必须展开成显式集合
+        String out = CheckScheduleService.normalizeDow("1/2");
+        assertTrue(out.contains("MON") && out.contains("WED") && out.contains("FRI"),
+                out);
+        assertTrue(out.contains("SUN"), "Spring 的 1/2 覆盖周日，不能被吞：" + out);
+    }
+
+    @Test
+    @DisplayName("名字与 * ? 原样返回")
+    void leavesNamesAlone() {
+        assertEquals("MON", CheckScheduleService.normalizeDow("MON"));
+        assertEquals("*", CheckScheduleService.normalizeDow("*"));
+        assertEquals("?", CheckScheduleService.normalizeDow("?"));
+        assertEquals("MON-FRI", CheckScheduleService.normalizeDow("MON-FRI"));
+    }
+
+    @Test
+    @DisplayName("含 L / # / W 时不翻（语义依赖编号，翻了更糟）")
+    void leavesModifiersAlone() {
+        assertEquals("6L", CheckScheduleService.normalizeDow("6L"));
+        assertEquals("2#2", CheckScheduleService.normalizeDow("2#2"));
+    }
+
+    @Test
+    @DisplayName("★ `?` 写法同样要翻数字星期（不能走早退绕过）")
+    void normalizesEvenWhenDomIsQuestionMark() {
+        assertEquals("0 0 6 ? * MON", CheckScheduleService.toQuartzCron("0 0 6 ? * 1"));
+        assertEquals("0 0 6 ? * SUN", CheckScheduleService.toQuartzCron("0 0 6 ? * 0"));
+    }
+
+    @Test
+    @DisplayName("★ `0 0 6 ? * SUN` 原样保留（用户报的那个）")
+    void keepsNamedWeekday() {
+        assertEquals("0 0 6 ? * SUN", CheckScheduleService.toQuartzCron("0 0 6 ? * SUN"));
+    }
+
+    @Test
+    @DisplayName("★ 端到端：转换后交给 Quartz 解析，落在正确的星期几")
+    void quartzAgreesWithSpringOnWeekday() throws Exception {
+        // 周四 2026-11-26 起算
+        java.util.Date from = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm")
+                .parse("2026-11-26 00:01");
+
+        // Spring 的 1 = 周一 → 转换后 Quartz 也必须算出周一
+        assertEquals("MON", quartzDow(CheckScheduleService.toQuartzCron("0 0 6 ? * 1"), from));
+        // Spring 的 0 = 周日（Quartz 直接拒绝 0，必须已经翻成 SUN）
+        assertEquals("SUN", quartzDow(CheckScheduleService.toQuartzCron("0 0 6 ? * 0"), from));
+        // 用户报的那条：周日 06:00
+        assertEquals("SUN", quartzDow(CheckScheduleService.toQuartzCron("0 0 6 ? * SUN"), from));
+    }
+
+    /** 让 Quartz 自己算出下一次触发的星期几。 */
+    private static String quartzDow(String quartzCron, java.util.Date from) throws Exception {
+        return new org.quartz.CronExpression(quartzCron).getNextValidTimeAfter(from)
+                .toInstant().atZone(java.time.ZoneId.of("Asia/Shanghai"))
+                .getDayOfWeek().name().substring(0, 3);
+    }
+
+    @Test
     @DisplayName("没有 scheduleJson → 用默认每天 06:00")
     void missingScheduleUsesDefault() {
         var s = service(mock(Scheduler.class)).parse(null);

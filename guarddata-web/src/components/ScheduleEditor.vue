@@ -210,6 +210,61 @@ function changeTime(v: string) {
  *
  * <p>六段：秒 分 时 日 月 周。**五段不报错但永不触发**——所以这里必须拦。
  */
+/**
+ * 各段允许的英文缩写。
+ *
+ * <p><b>为什么不只允许数字。</b>cron 的「周」段用 {@code MON} / {@code SUN}
+ * 是标准写法，Quartz 与 Spring 都接受——而本项目自己生成「每周」时
+ * 用的就是 {@code MON}。只校验数字的话，**默认生成的表达式通不过自己的校验**。
+ *
+ * <p>「月」段同理（{@code JAN}–{@code DEC}）。
+ */
+const WEEKDAY_NAMES = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT']
+const MONTH_NAMES = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN',
+  'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC']
+
+/** 第 i 段允许出现的名字（0 基）。空数组表示只允许数字。 */
+function namesFor(index: number): string[] {
+  if (index === 4) return MONTH_NAMES
+  if (index === 5) return WEEKDAY_NAMES
+  return []
+}
+
+/**
+ * 校验一段。
+ *
+ * <p>允许的形态：{@code *} {@code ?} 单个值、范围 {@code a-b}、
+ * 列表 {@code a,b}、步长 {@code a/n}。
+ * 值可以是数字，也可以是该段允许的英文缩写。
+ */
+function checkSegment(p: string, index: number): string | null {
+  if (p === '*' || p === '?') return null
+
+  const allowedNames = namesFor(index)
+  // 拆成「单个项」的列表，每项再拆步长
+  const items = p.split(',')
+  for (const item of items) {
+    const [rangePart] = item.split('/')
+    if (!rangePart) return `「${item}」格式不对`
+
+    for (const v of rangePart.split('-')) {
+      if (!v) return `「${item}」格式不对`
+      if (/^\d+$/.test(v)) {
+        continue   // 数字，范围在后面单独检查
+      }
+      // 英文缩写：必须在允许列表里
+      const up = v.toUpperCase()
+      if (!allowedNames.includes(up)) {
+        const hint = allowedNames.length
+          ? `（可用：${allowedNames.join(' ')}）`
+          : '（本段只能是数字）'
+        return `「${v}」不是本段允许的取值${hint}`
+      }
+    }
+  }
+  return null
+}
+
 const cronError = computed<string | null>(() => {
   const parts = props.modelValue.cron.trim().split(/\s+/)
   if (parts.length !== 6) {
@@ -219,9 +274,13 @@ const cronError = computed<string | null>(() => {
   const ranges = [[0, 59], [0, 59], [0, 23], [1, 31], [1, 12], [0, 7]]
   for (let i = 0; i < 6; i++) {
     const p = parts[i]!
-    // 允许 * ? - , / 与数字
-    if (!/^[\d*?,/\-]+$/.test(p)) {
+    // 允许 * ? - , / 与数字与英文缩写
+    if (!/^[\dA-Za-z*?,/\-]+$/.test(p)) {
       return `第 ${i + 1} 段「${p}」含有非法字符`
+    }
+    const segErr = checkSegment(p, i)
+    if (segErr) {
+      return `第 ${i + 1} 段${segErr}`
     }
     // 纯数字时检查范围
     if (/^\d+$/.test(p)) {
@@ -235,22 +294,69 @@ const cronError = computed<string | null>(() => {
   return null
 })
 
-/** 给人看的说明。 */
+/** 英文星期缩写 → 中文。 */
+const WEEKDAY_ZH: Record<string, string> = {
+  SUN: '周日', MON: '周一', TUE: '周二', WED: '周三',
+  THU: '周四', FRI: '周五', SAT: '周六',
+}
+
+/**
+ * 「周」段的数字写法 → 中文。
+ *
+ * <h2>这里只按 Spring 的编号解释，并且要提示口径差异</h2>
+ *
+ * <p>两个 cron 方言对数字星期日的编号**不一致**：
+ * Spring 是 {@code 0=周日 … 6=周六, 7 也当周日}；
+ * Quartz 是 {@code 1=周日 … 7=周六}。
+ *
+ * <p>本项目库里存的是 Spring 写法，执行前由后端的 {@code toQuartzCron}
+ * 转成 Quartz 写法——而它**不改写数字**。于是「周」段写数字时，
+ * 同一条表达式在两边的含义会错开一天。这正是本项目最忌讳的
+ * 「看起来正常但结果是错的」，所以数字写法必须明确提示。
+ */
+const WEEKDAY_ZH_BY_NUM = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
+
+/** 把「周」段翻成人话；认不出来返回 null（不猜）。 */
+function weekdayZh(v: string): string | null {
+  const byName = WEEKDAY_ZH[v.toUpperCase()]
+  if (byName) return byName
+  if (/^\d+$/.test(v)) {
+    return WEEKDAY_ZH_BY_NUM[Number(v) % 7] ?? null
+  }
+  return null
+}
+
+/** 给人看的说明。认不出来的形态返回 null（只展示 cron 原文，不编造）。 */
 const humanized = computed(() => {
   if (cronError.value) return null
   const [sec, min, hour, dom, mon, dow] = props.modelValue.cron.trim().split(/\s+/)
+  const hm = `${String(hour).padStart(2, '0')}:${String(min).padStart(2, '0')}`
   if (sec !== '0') return `每 ${sec} 秒的第 ${min} 分`
   if (hour === '*' && min === '0') return '每小时整点'
-  if (dom === '*' && mon === '*' && dow === '*') {
-    return `每天 ${hour}:${String(min).padStart(2, '0')}`
+  if (dom === '*' && mon === '*' && dow === '*') return `每天 ${hm}`
+  // 「日」用了 ? 表示"不指定、由周决定"，等价于 *
+  if ((dom === '*' || dom === '?') && mon === '*') {
+    const zh = weekdayZh(dow!)
+    if (zh) return `每${zh} ${hm}`
   }
-  if (dom === '*' && mon === '*' && dow === 'MON') {
-    return `每周一 ${hour}:${String(min).padStart(2, '0')}`
-  }
-  if (dom === '1' && mon === '*' && dow === '*') {
-    return `每月 1 日 ${hour}:${String(min).padStart(2, '0')}`
-  }
+  if (dom === '1' && mon === '*' && (dow === '*' || dow === '?')) return `每月 1 日 ${hm}`
   return null
+})
+
+/**
+ * 数字写星期时的口径警告。
+ *
+ * <p>不拦（Spring 自己接受数字），但必须让人看见——见 {@link weekdayZh}
+ * 的说明：同一个数字在 Spring 与 Quartz 下差一天。
+ */
+const weekdayNumericWarning = computed<string | null>(() => {
+  const parts = props.modelValue.cron.trim().split(/\s+/)
+  const dow = parts[5]
+  // `*` 与 `?` 不是数字写法；`1-5` 这类范围同样是数字，一并提示
+  if (!dow || dow === '*' || dow === '?') return null
+  if (!/\d/.test(dow)) return null
+  return `「周」段用了数字（${dow}）。数字星期日在 Spring 里是 0、在 Quartz 里是 1，`
+    + '两边差一天。建议改用 SUN/MON/TUE… 这类缩写，语义不会有歧义'
 })
 
 /**
@@ -391,9 +497,18 @@ const editable = computed(() => !props.readonly)
     </label>
 
     <p v-if="cronError" class="sched__error">{{ cronError }}</p>
-    <p v-else-if="humanized" class="sched__ok">
-      {{ humanized }}（{{ modelValue.timezone }}）
-    </p>
+    <template v-else>
+      <p v-if="humanized" class="sched__ok">
+        {{ humanized }}（{{ modelValue.timezone }}）
+      </p>
+      <p v-else class="sched__hint">
+        能识别的节奏：每小时整点 / 每天 / 每周某天 / 每月 1 日。
+        其余写法照原样保存，但上面的摘要给不出人话解释
+      </p>
+      <p v-if="weekdayNumericWarning" class="sched__warn">
+        {{ weekdayNumericWarning }}
+      </p>
+    </template>
   </div>
 </template>
 
@@ -458,6 +573,12 @@ const editable = computed(() => !props.readonly)
 .sched__error {
   font-size: var(--text-xs);
   color: var(--danger-ink);
+  line-height: 1.6;
+}
+
+.sched__warn {
+  font-size: var(--text-xs);
+  color: var(--warn-ink);
   line-height: 1.6;
 }
 
