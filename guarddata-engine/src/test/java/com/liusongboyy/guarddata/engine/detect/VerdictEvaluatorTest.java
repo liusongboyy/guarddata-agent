@@ -339,6 +339,106 @@ class VerdictEvaluatorTest {
     }
 
     @Nested
+    @DisplayName("冷启动：上一期为 0")
+    class ZeroPrevious {
+
+        @Test
+        @DisplayName("★ 上期为 0 → 不判定（不把「无定义」当「没变化」）")
+        void zeroPreviousIsNotJudged() {
+            // 实测踩到：某表 11-26 断数报 FAIL，11-27 仍 0 行时
+            // 相对上期算出「+0.0% 未超阈值」→ 第二天静默了。
+            // 连续断数比断一天更严重，静默是错的
+            List<MetricPoint> h = new ArrayList<>();
+            h.add(MetricPoint.full(0, D0));
+            Baseline naive = BaselineCalculator.compute(h, BaselineSpec.defaults(), D0.plusDays(1));
+
+            Verdict v = VerdictEvaluator.evaluate(0.0, naive, spec(), false, null,
+                    BaselineMode.NAIVE);
+
+            assertEquals(VerdictStatus.OBSERVING, v.status(),
+                    "算不出变化率时只能观察，不能报 PASS：" + v.triggeredBy());
+            assertTrue(v.triggeredBy().contains("无定义"), "要说清为什么没判定：" + v.triggeredBy());
+        }
+
+        @Test
+        @DisplayName("★ 配了固定下限时，零值由硬约束兜住（排在 NAIVE 之前）")
+        void fixedLowerCatchesZero() {
+            List<MetricPoint> h = new ArrayList<>();
+            h.add(MetricPoint.full(0, D0));
+            Baseline naive = BaselineCalculator.compute(h, BaselineSpec.defaults(), D0.plusDays(1));
+
+            // 行数检查的固定下限：分区一行都没有就是错
+            DetectionSpec withFloor = spec().withFixedBounds(null, 1.0);
+            Verdict v = VerdictEvaluator.evaluate(0.0, naive, withFloor, false, null,
+                    BaselineMode.NAIVE);
+
+            assertEquals(VerdictStatus.FAIL, v.status(),
+                    "硬约束不该被冷启动挡掉：" + v.triggeredBy());
+            assertTrue(v.triggeredBy().contains("硬约束"), v.triggeredBy());
+        }
+
+        @Test
+        @DisplayName("下限写 0 会漏掉零值（严格小于）")
+        void lowerBoundZeroMissesZero() {
+            // 这是写检查建议时的实测坑：current < lower，写 0 时 0 < 0 为假
+            DetectionSpec floorZero = spec().withFixedBounds(null, 0.0);
+            Baseline b = baseline(0, 1, 10, Confidence.HIGH);
+            Verdict v = VerdictEvaluator.evaluate(0.0, b, floorZero, false, null, BaselineMode.MAD);
+            assertNotEquals(VerdictStatus.FAIL, v.status(),
+                    "0 作为下限抓不住 0，所以行数下限必须是 1");
+        }
+
+        @Test
+        @DisplayName("上期非 0 时仍按环比正常判定")
+        void nonZeroPreviousStillJudged() {
+            List<MetricPoint> h = new ArrayList<>();
+            h.add(MetricPoint.full(1000, D0));
+            Baseline naive = BaselineCalculator.compute(h, BaselineSpec.defaults(), D0.plusDays(1));
+            Verdict v = VerdictEvaluator.evaluate(100.0, naive, spec(), false, null,
+                    BaselineMode.NAIVE);
+            assertEquals(VerdictStatus.FAIL, v.status(), "下跌 90% 该报：" + v.triggeredBy());
+        }
+    }
+
+    @Nested
+    @DisplayName("延迟上限：冷启动期也要抓住断数")
+    class FreshnessCap {
+
+        @Test
+        @DisplayName("★ 断数两天 → 硬约束直接 FAIL（不靠历史点）")
+        void twoDaysDelayFailsWithoutHistory() {
+            // 实测：某表断数两天延迟 172800 秒，冷启动期只显示「基线积累中」，
+            // 什么都没报。延迟是断数的第一信号，比行数异常更早
+            Baseline none = BaselineCalculator.compute(List.of(), BaselineSpec.defaults(), D0);
+            Verdict v = VerdictEvaluator.evaluate(172_800.0, none,
+                    DetectionSpec.freshnessUpper(), false, null, BaselineMode.NONE);
+
+            assertEquals(VerdictStatus.FAIL, v.status(), v.triggeredBy());
+            assertTrue(v.triggeredBy().contains("超过上限"), v.triggeredBy());
+        }
+
+        @Test
+        @DisplayName("正常的 1 天延迟不报（日更表的常态）")
+        void oneDayDelayPasses() {
+            // 日更表在分区右边界当天算出 86400 秒，这是正常的
+            Baseline none = BaselineCalculator.compute(List.of(), BaselineSpec.defaults(), D0);
+            Verdict v = VerdictEvaluator.evaluate(86_400.0, none,
+                    DetectionSpec.freshnessUpper(), false, null, BaselineMode.NONE);
+            assertNotEquals(VerdictStatus.FAIL, v.status(),
+                    "一天延迟是日更表的常态，报了就天天误报：" + v.triggeredBy());
+        }
+
+        @Test
+        @DisplayName("1.5 天不报（凌晨跑批时当天分区还没产出）")
+        void oneAndHalfDaysPasses() {
+            Baseline none = BaselineCalculator.compute(List.of(), BaselineSpec.defaults(), D0);
+            Verdict v = VerdictEvaluator.evaluate(1.5 * DetectionSpec.SECONDS_PER_DAY, none,
+                    DetectionSpec.freshnessUpper(), false, null, BaselineMode.NONE);
+            assertNotEquals(VerdictStatus.FAIL, v.status(), "太紧的上限会误报：" + v.triggeredBy());
+        }
+    }
+
+    @Nested
     @DisplayName("边界：中心值为零")
     class ZeroCenter {
 

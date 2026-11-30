@@ -86,16 +86,53 @@ public final class CheckSuggester {
         return out;
     }
 
+    /**
+     * 行数检查：**必须带固定下限**。
+     *
+     * <h2>没有下限会漏报连续断数</h2>
+     *
+     * <p>实测踩到：某表 11-26 断数（0 行）、11-27 仍是 0 行。
+     * 第一天相对上期 -100%，判 FAIL 正确；第二天相对上期「+0.0%」，
+     * 变化率无定义，于是**第二天静默了**——而连续断数比断一天更严重。
+     *
+     * <p>{@link VerdictEvaluator} 现在对"上期为 0"明确不判定（不猜业务语义），
+     * 所以兜底必须在这里：行数为 0 是业务上绝对的错误，
+     * 不是"统计上偏了一点"。它作为硬约束排在动态判定之前，
+     * 冷启动期（还没有 8 个历史点）也能立即生效。
+     *
+     * <h2>为什么下限是 1 而不是一个"合理行数"</h2>
+     *
+     * <p>不同表的正常分区行数差几个数量级（几百 vs 几千万），
+     * 任何具体数字都会在某些表上错。而 {@code 1} 是唯一对所有表
+     * 都成立的边界：分区一行都没有，只能是上游没产出或任务失败。
+     *
+     * <p>"行数比平时少很多"该由动态基线（z）负责——那是统计判断，
+     * 需要历史；而"一行都没有"是确定性判断，不需要历史。
+     *
+     * <h2>下限为什么是 1 而不是 0</h2>
+     *
+     * <p>判定用的是 {@code current < lower}（严格小于）。写 0 的话
+     * {@code 0 < 0} 为假，**恰好漏掉唯一该抓的那个值**。写 1 则
+     * {@code 0 < 1} 成立。这是实测出来的：第一版写 0.0，
+     * 空分区依然判 OBSERVING。
+     */
     private static SuggestedCheck rowCount(TableProfile table) {
         return new SuggestedCheck(
                 ROW_COUNT_NAME,
                 MetricType.ROW_COUNT,
                 null,
                 timeRangeCaliber(table, "统计一个分区内的全部行数"),
-                DetectionSpec.countLower(),
+                DetectionSpec.countLower().withFixedBounds(null, 1.0),
                 "行");
     }
 
+    /**
+     * 数据延迟：**必须带固定上限**。
+     *
+     * <p>理由与行数下限相同：动态基线要 ≥8 个历史点，而"延迟两天"
+     * 是新接入表最该立刻发现的问题。上限的取值依据见
+     * {@link DetectionSpec#freshnessUpper()}。
+     */
     private static SuggestedCheck freshness(TableProfile table) {
         return new SuggestedCheck(
                 "数据延迟",
@@ -103,7 +140,7 @@ public final class CheckSuggester {
                 table.timeColumn(),
                 "目标分区结束时间减去 %s 列的最大值，单位秒。以业务时间而非当前时间为基准"
                         .formatted(table.timeColumn()),
-                DetectionSpec.ratioUpper(),
+                DetectionSpec.freshnessUpper(),
                 "秒");
     }
 

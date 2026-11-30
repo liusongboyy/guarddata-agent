@@ -1,5 +1,6 @@
 package com.liusongboyy.guarddata.engine.check;
 
+import com.liusongboyy.guarddata.engine.detect.DetectionSpec;
 import com.liusongboyy.guarddata.engine.profile.ColumnProfile;
 import com.liusongboyy.guarddata.engine.profile.TableProfile;
 import org.junit.jupiter.api.DisplayName;
@@ -36,6 +37,36 @@ class CheckSuggesterTest {
                 table(List.of(col("id", false, 1000, 0, "bigint", true)), true));
         assertTrue(checks.stream().anyMatch(c -> c.metricType() == MetricType.ROW_COUNT),
                 "行数是每张表都成立的基础检查");
+    }
+
+    @Test
+    @DisplayName("★ 延迟检查必须带固定上限 2 天（兜住断数）")
+    void freshnessHasFixedUpperBound() {
+        // 冷启动期没有历史点，只靠动态基线的话断数会静默。
+        // 实测：某表断数两天、延迟 172800 秒，界面只显示「基线积累中」
+        SuggestedCheck fresh = CheckSuggester.suggest(
+                        table(List.of(col("id", false, 1000, 0, "bigint", true)), true))
+                .stream().filter(c -> c.metricType() == MetricType.FRESHNESS)
+                .findFirst().orElseThrow();
+
+        assertEquals(2 * DetectionSpec.SECONDS_PER_DAY, fresh.detection().fixedUpper(),
+                "上限该是 2 天：日更表正常贴着 1 天，2 天意味着至少一整个分区没产出");
+        assertNull(fresh.detection().fixedLower(), "延迟没有下限：负数由 SQL 的 < targetDay 过滤挡掉");
+    }
+
+    @Test
+    @DisplayName("★ 行数检查必须带固定下限 1（兜住空分区）")
+    void rowCountHasFixedLowerBound() {
+        // 没有下限时，连续断数的第二天会因「上期为 0、变化率无定义」而静默。
+        // 下限 1 让空分区在任何阶段（含冷启动）都直接判异常
+        SuggestedCheck row = CheckSuggester.suggest(
+                        table(List.of(col("id", false, 1000, 0, "bigint", true)), true))
+                .stream().filter(c -> c.metricType() == MetricType.ROW_COUNT)
+                .findFirst().orElseThrow();
+
+        assertEquals(1.0, row.detection().fixedLower(),
+                "下限必须是 1——判定用严格小于，写 0 时 0<0 为假会漏掉空分区");
+        assertNull(row.detection().fixedUpper(), "行数不该有上限：大表不设限");
     }
 
     @Test

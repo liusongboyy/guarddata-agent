@@ -159,6 +159,26 @@ public final class VerdictEvaluator {
             return new Verdict(VerdictStatus.OBSERVING, Double.NaN, "ratio", Double.NaN,
                     "基线不足，且没有上一期值可比", baseline.confidence());
         }
+        // **上一期为 0 时变化率无定义，不判定。**
+        //
+        // 实测踩到：某表 11-26 断数（0 行）正确报了 FAIL，但 11-27 又是
+        // 0 行时，相对上一期的 0 算出「+0.0%，未超过阈值」→ 判 OBSERVING。
+        // 于是**连续断数的第二天就静默了**，而它比第一天更严重。
+        //
+        // 根因是 deviationOf 对 center == 0 返回 0（除零保护）。那个保护
+        // 本身是对的——除以 0 得不出有意义的比率——但把"无定义"当成
+        // "没有变化"是错的。
+        //
+        // 不在这里判 FAIL 是刻意的：判定层不该猜业务语义。空值数这类指标
+        // "上期 0、当期 0"是**完全正常的**，一律报异常会天天误报。
+        // 连续断数这类硬性约束该由 fixedLower（"分区至少 1 行"）去抓——
+        // 它是业务断言，且排在动态判定之前（见类注释的判定顺序）。
+        if (prev == 0.0) {
+            return new Verdict(VerdictStatus.OBSERVING, Double.NaN, "ratio", Double.NaN,
+                    "上一期值为 0，变化率无定义，不判定。"
+                            + "若这类指标不该为 0，请配固定下限（如行数至少 1）",
+                    baseline.confidence());
+        }
         double change = deviationOf(current, prev);
         // 用 ratio 而非 z：冷启动期给一个"变化了多少"比给一个 z 更能被业务方理解
         double magnitude = Math.abs(change);
@@ -197,9 +217,17 @@ public final class VerdictEvaluator {
         double deviation = deviationOf(current, baseline.center());
         Confidence confidence = cappedConfidence(baseline.confidence(), sampled);
 
-        if (upper != null && current > upper) {
+        // **上限用 `>=` 而不是 `>`。**
+        //
+        // 阈值本身是"允许的最大值"，等于它就已经到边界了。实测踩到：
+        // 延迟上限配 2 天（172800 秒），而断数两天时算出的延迟**恰好**
+        // 172800——用 `>` 会漏掉这个最关键的值，症状是"配了上限但不生效"。
+        //
+        // 行数下限仍用 `<`：它的语义是"至少 1 行"，而 1 行本身是合法的。
+        // 两侧不对称是刻意的，不是笔误。
+        if (upper != null && current >= upper) {
             return new Verdict(VerdictStatus.FAIL, Double.NaN, "z", deviation,
-                    "硬约束：当前值 %.6g 超过上限 %.6g".formatted(current, upper),
+                    "硬约束：当前值 %.6g 达到或超过上限 %.6g".formatted(current, upper),
                     confidence);
         }
         if (lower != null && current < lower) {
