@@ -14,9 +14,10 @@
  * 所以它是独立的一块，不在指标类型里。
  */
 import { computed, reactive, ref, watch } from 'vue'
-import { createCheck, updateCheck } from '../api/guard'
+import { createCheck, tryRunCheck, updateCheck } from '../api/guard'
 import { errorMessage } from '../api/http'
 import type {
+  TryRunResult,
   Check,
   CheckSaveRequest,
   DirectionName,
@@ -40,6 +41,16 @@ const emit = defineEmits<{
 
 const busy = ref(false)
 const notice = ref('')
+
+/**
+ * 试跑状态。
+ *
+ * <p>**失败也是一种结果**（`ok=false`），所以用一个对象装它，
+ * 而不是把失败塞进 `notice`——那会和「保存失败」混在一起，
+ * 而两者的下一步动作完全不同：一个改配置，一个重试保存。
+ */
+const trying = ref(false)
+const tryResult = ref<TryRunResult | null>(null)
 
 /** 指标类型 → 人话。顺序即下拉顺序：常用的在前。 */
 const METRIC_TYPES: { value: MetricTypeName; label: string; hint: string }[] = [
@@ -196,8 +207,37 @@ async function save() {
     busy.value = false
   }
 }
+/**
+ * 试跑：保存前真跑一次。
+ *
+ * <p>回答「这条 SQL 跑得通吗、取到什么值」。不写库、不判定——
+ * 判定要基线，而新建的检查还没有历史。
+ */
+async function tryRun() {
+  trying.value = true
+  tryResult.value = null
+  try {
+    tryResult.value = await tryRunCheck({
+      tableId: props.table.id,
+      metricType: form.metricType,
+      columnName: form.columnName.trim() || null,
+      expression: isExpression.value ? form.expression.trim() : null,
+      filter: isExpression.value ? (form.filter.trim() || null) : null,
+    })
+  } catch (e) {
+    // 走到这里是**请求本身失败**（网络、权限），不是 SQL 错。
+    // SQL 错误由后端放在 ok=false 里返回
+    tryResult.value = {
+      ok: false, value: null, sql: null, elapsedMs: 0,
+      error: errorMessage(e), hint: null,
+    }
+  } finally {
+    trying.value = false
+  }
+}
+
 // 弹窗模式下，保存按钮在父组件的 footer 槽里
-defineExpose({ save, busy })
+defineExpose({ save, busy, tryRun, trying, tryResult })
 </script>
 
 <template>
@@ -260,6 +300,50 @@ defineExpose({ save, busy })
           </span>
         </label>
       </template>
+
+      <!--
+        试跑。
+
+        **放在指标配置下面、判定配置上面**：它回答的是"这条查询对不对"，
+        属于指标本身的正确性，与"什么算异常"是两个问题。
+        放在最后会让人以为它是保存前的一次确认，而它的价值是**早发现写错**。
+      -->
+      <div class="field field--wide tryrun">
+        <div class="tryrun__head">
+          <button class="btn btn--quiet" type="button" :disabled="trying" @click="tryRun">
+            {{ trying ? '试跑中…' : '试跑一次' }}
+          </button>
+          <span class="tryrun__hint">
+            会在业务库上真跑一次（不保存、不告警），用来确认列名和写法
+          </span>
+        </div>
+
+        <div v-if="tryResult" class="tryrun__result" :class="tryResult.ok ? 'tryrun__result--ok' : 'tryrun__result--bad'">
+          <p class="tryrun__line">
+            <b v-if="tryResult.ok">跑通了</b>
+            <b v-else>没跑通</b>
+            <span class="tryrun__meta">耗时 {{ tryResult.elapsedMs }} ms</span>
+          </p>
+
+          <p v-if="tryResult.ok" class="tryrun__value">
+            取值 <span class="mono">{{ tryResult.value ?? '（空值，该分区可能没有数据）' }}</span>
+          </p>
+
+          <template v-else>
+            <p class="tryrun__error mono">{{ tryResult.error }}</p>
+            <!--
+              hint 比 error 重要：数据库的报错是写给写 SQL 的人看的，
+              而这里的人是配置监控的。同一个错误，下一步动作完全不同
+            -->
+            <p v-if="tryResult.hint" class="tryrun__hint-text">{{ tryResult.hint }}</p>
+          </template>
+
+          <details v-if="tryResult.sql" class="tryrun__sql">
+            <summary>实际执行的 SQL</summary>
+            <pre>{{ tryResult.sql }}</pre>
+          </details>
+        </div>
+      </div>
 
       <!-- 判定方向 -->
       <label class="field">
@@ -370,6 +454,100 @@ defineExpose({ save, busy })
 
   </form>
 </template>
+
+<style scoped>
+/*
+  试跑区块。
+
+  用 --surface-sunk 而不是卡片色：它是表单里的一段辅助动作，
+  视觉重量要低于指标配置本身。
+*/
+.tryrun {
+  padding: var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunk);
+}
+
+.tryrun__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.tryrun__hint {
+  font-size: var(--text-xs);
+  color: var(--ink-faint);
+}
+
+.tryrun__result {
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--line);
+}
+
+.tryrun__line {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.tryrun__result--ok .tryrun__line b {
+  color: var(--pass-ink);
+}
+
+.tryrun__result--bad .tryrun__line b {
+  color: var(--danger-ink);
+}
+
+.tryrun__meta {
+  font-size: var(--text-xs);
+  color: var(--ink-faint);
+}
+
+.tryrun__value {
+  margin-top: var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--ink-soft);
+}
+
+.tryrun__error {
+  margin-top: var(--space-2);
+  font-size: var(--text-xs);
+  color: var(--danger-ink);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.tryrun__hint-text {
+  margin-top: var(--space-2);
+  font-size: var(--text-xs);
+  color: var(--ink-soft);
+  line-height: 1.7;
+}
+
+.tryrun__sql {
+  margin-top: var(--space-2);
+}
+
+.tryrun__sql summary {
+  font-size: var(--text-xs);
+  color: var(--ink-faint);
+  cursor: pointer;
+}
+
+.tryrun__sql pre {
+  margin-top: var(--space-2);
+  padding: var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
 
 <style scoped>
 .check-form {

@@ -8,6 +8,8 @@ import type {
   MetricSeries,
   Check,
   CheckSaveRequest,
+  TryRunRequest,
+  TryRunResult,
   ConnectionTestResult,
   Datasource,
   DatasourceSaveRequest,
@@ -104,6 +106,18 @@ export const updateCheck = (id: number, req: CheckSaveRequest) =>
 /** 删除。有执行记录的检查会被拒绝——应改为停用。 */
 export const deleteCheck = (id: number) =>
   del<void>(`${BASE}/admin/checks/${id}`)
+
+/**
+ * 试跑一条**尚未保存**的配置。
+ *
+ * <p>与 {@link runCheck} 的区别：试跑不写任何表、不做判定，
+ * 只在业务库上真跑一次并返回取值或失败原因。
+ *
+ * <p>**失败不会 reject。** 后端固定返回 200 且结果里带 `ok=false`，
+ * 因为"列名拼错"是用户要看的答案，不是"服务坏了"。
+ */
+export const tryRunCheck = (req: TryRunRequest) =>
+  post<TryRunResult>(`${BASE}/admin/checks/try-run`, req)
 
 /**
  * 手工触发一条检查。

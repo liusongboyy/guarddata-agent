@@ -345,6 +345,37 @@ export type PeriodCompareName = 'MOM' | 'YOY'
 
 export type DirectionName = 'TWO_SIDED' | 'UPPER' | 'LOWER'
 
+/**
+ * 试跑请求：保存前的一次真实查询。
+ *
+ * <p>字段只覆盖指标本身，不含调度/严重度——试跑不关心什么时候跑。
+ */
+export interface TryRunRequest {
+  tableId: number
+  metricType: string
+  columnName: string | null
+  expression: string | null
+  filter: string | null
+  /** 业务时间；省略则后端按昨天 */
+  targetDay?: string | null
+}
+
+/**
+ * 试跑结果。
+ *
+ * <p>`ok=false` 是**正常返回值**，不是错误：列名拼错、目标库不支持某个函数，
+ * 都是用户要看的答案。`hint` 把数据库的报错翻译成下一步动作。
+ */
+export interface TryRunResult {
+  ok: boolean
+  value: number | null
+  /** 实际执行的 SQL（参数已内联），用于对照 */
+  sql: string | null
+  elapsedMs: number
+  error: string | null
+  hint: string | null
+}
+
 export interface CheckSaveRequest {
   tableId: number
   name: string

@@ -35,15 +35,39 @@ public class CheckController {
     private final CheckSaveService saver;
     private final MetricSeriesService series;
     private final CurrentUser currentUser;
+    private final CheckTryRunService tryRunner;
 
     public CheckController(CheckService service, CheckRunService runner,
                            CheckSaveService saver, MetricSeriesService series,
-                           CurrentUser currentUser) {
+                           CurrentUser currentUser, CheckTryRunService tryRunner) {
         this.service = service;
         this.runner = runner;
         this.saver = saver;
         this.series = series;
         this.currentUser = currentUser;
+        this.tryRunner = tryRunner;
+    }
+
+    /**
+     * 试跑：保存前真的对业务库发一次查询。
+     *
+     * <h2>为什么是 POST 但语义上不写库</h2>
+     *
+     * <p>它会真发查询（有副作用：占数据库资源、留审计痕迹），
+     * 所以不能用 GET；但它**不写本系统的任何表**，所以路径上不挂检查 id。
+     *
+     * <p>权限码与「立即执行」共用 {@code guard.admin.checks.tryrun}：
+     * 两者都是"真查一次业务库"，能试跑就能执行，反过来说不通。
+     *
+     * <p><b>失败不返回 4xx/5xx。</b>试跑的意义就是把失败原因带回给用户
+     * （列名错了、这个库不支持那个函数），而 HTTP 错误会被前端当成
+     * "服务坏了"。所以永远 200，结果里带 {@code ok=false} 与 {@code hint}。
+     */
+    @PostMapping("/try-run")
+    @PreAuthorize("@perm.has('guard.admin.checks.tryrun')")
+    public Result<CheckTryRunService.TryResult> tryRun(
+            @RequestBody CheckTryRunService.TryRequest req) {
+        return Result.success(tryRunner.tryRun(req));
     }
 
     /**

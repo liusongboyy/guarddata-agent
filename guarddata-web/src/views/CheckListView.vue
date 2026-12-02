@@ -52,7 +52,12 @@ const formState = ref<'new' | Check | null>(null)
  * 保存按钮在 Modal 的 footer 槽里，拿不到 form 的 submit 事件，
  * 所以通过 ref 调子组件的 save()。
  */
-const checkFormRef = ref<{ save: () => Promise<void>; busy: boolean } | null>(null)
+const checkFormRef = ref<{
+  save: () => Promise<void>
+  busy: boolean
+  /** 试跑在表单内部触发（按钮在指标配置里），父组件只需透出忙碌态 */
+  trying: boolean
+} | null>(null)
 
 /** 弹窗底部按钮的忙碌态：跟随子组件，避免两处状态不一致。 */
 const formBusy = computed(() => checkFormRef.value?.busy ?? false)
