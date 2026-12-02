@@ -1,5 +1,7 @@
 package com.liusongboyy.guarddata.engine.datasource.dialect;
 
+import java.util.Locale;
+
 /**
  * Elasticsearch（通过 x-pack SQL 插件）。
  *
@@ -48,32 +50,127 @@ public class ElasticsearchDialect implements SqlDialect {
         return SqlDialect.quoteWith('"', raw);
     }
 
+    /**
+     * 按月分组：{@code CONCAT(CONCAT(CAST(YEAR(x) AS STRING), '-'), CAST(MONTH(x) AS STRING))}。
+     *
+     * <h2>为什么不用 DATE_FORMAT</h2>
+     *
+     * <p><b>ES 6.8.6 没有 {@code DATE_FORMAT}。</b>实测报
+     * {@code Unknown function [DATE_FORMAT]}。{@code DATETIME_FORMAT} 同样不存在。
+     *
+     * <h2>为什么是嵌套 CONCAT 而不是三参数</h2>
+     *
+     * <p>ES 的 {@code CONCAT} **只接受两个参数**，实测三参数报
+     * {@code error building [CONCAT]: expects exactly two arguments}。
+     * 所以要拼三段就得嵌套两次。
+     *
+     * <p>已验证在 GROUP BY 里可用：
+     * {@code GROUP BY CONCAT(CONCAT(CAST(YEAR(x) AS STRING), '-'), CAST(MONTH(x) AS STRING))}
+     * 返回 {@code 2026-11}，计数正确。
+     */
     @Override
     public String monthBucket(String columnExpression) {
-        // ES 的 DATE_FORMAT 与 MySQL 同一个模式语言（%Y-%m）
-        return "DATE_FORMAT(" + columnExpression + ", '%Y-%m')";
+        return "CONCAT(CONCAT(CAST(YEAR(" + columnExpression + ") AS STRING), '-'), "
+                + "CAST(MONTH(" + columnExpression + ") AS STRING))";
     }
 
+    /**
+     * 按年分组：{@code SUBSTRING(CAST(x AS STRING), 1, 4)}。
+     *
+     * <h2>为什么不用 YEAR()——它在 GROUP BY 里给出错的年份</h2>
+     *
+     * <p><b>ES 6.8.6 的 {@code YEAR()} 在分组聚合里返回错误的年。</b>
+     * 实测：同一批数据（2026-11-25 附近）上，
+     * {@code SELECT YEAR(MAX(dt))} 正确返回 2026，
+     * 而 {@code SELECT YEAR(dt) AS y ... GROUP BY YEAR(dt)} 返回 **2025**。
+     *
+     * <p>这是本项目最忌讳的失败形态：不报错、结果看起来像一个合理的年份，
+     * 而它把两年的数据混在了一起。所以不能用 {@code YEAR()} 做分组键。
+     *
+     * <p>{@code CAST(时间列 AS STRING)} 得到 ISO 形态
+     * （{@code 2026-11-26T02:05:26.000Z}），前 4 位就是年份。已验证
+     * GROUP BY 可用且返回 2026。
+     *
+     * <p>限制：{@code SUBSTRING} 不能作用在**聚合结果**上（实测
+     * {@code Unresolved input}）。而 {@link SqlDialect#bucket} 只用于
+     * 分组键（列表达式），调用链上不会传聚合结果——所以这个限制不影响使用。
+     */
     @Override
     public String yearBucket(String columnExpression) {
-        // YEAR() 是标量函数，ES 支持
-        return "YEAR(" + columnExpression + ")";
+        return "SUBSTRING(CAST(" + columnExpression + " AS STRING), 1, 4)";
     }
 
+    /**
+     * 时间平移：{@code x + INTERVAL n UNIT}（运算符写法）。
+     *
+     * <h2>为什么不用 DATE_ADD</h2>
+     *
+     * <p><b>ES 6.8.6 没有 {@code DATE_ADD} 函数。</b>实测
+     * {@code Unknown function [DATE_ADD], did you mean [DATABASE]?}。
+     * {@code DATETIME_ADD} 同样不存在。
+     *
+     * <p>但 **INTERVAL 运算符**可用：
+     * {@code MAX(dt) + INTERVAL 1 DAY} → {@code 2026-11-27T02:05:26.000Z}，
+     * {@code MAX(dt) - INTERVAL 1 DAY} → {@code 2026-11-25T02:05:26.000Z}。都实测通过。
+     *
+     * <p>负数金额要写成 {@code x - INTERVAL 7 DAY} 而不是
+     * {@code x + INTERVAL -7 DAY}：后者在部分语法解析路径上会失败，
+     * 而减法形式语义更直白。
+     */
     @Override
     public String addInterval(String unit, String expression, int amount) {
         if (!"YEAR".equals(unit) && !"MONTH".equals(unit) && !"DAY".equals(unit)) {
             throw new IllegalArgumentException("时间平移只支持 YEAR / MONTH / DAY，实际：" + unit);
         }
-        // ES 的写法：DATE_ADD(expr, INTERVAL n UNIT)
-        // 与 MySQL 同形，但 INTERVAL 的单位后面不带引号
-        return "DATE_ADD(" + expression + ", INTERVAL " + amount + " " + unit + ")";
+        String sign = amount < 0 ? " - " : " + ";
+        return expression + sign + "INTERVAL " + Math.abs(amount) + " " + unit;
+    }
+
+    /**
+     * 两个时间之差（秒/分/时/天）。
+     *
+     * <h2>为什么不用 TIMESTAMPDIFF</h2>
+     *
+     * <p><b>ES 6.8.6 没有 {@code TIMESTAMPDIFF}，也没有 {@code DATEDIFF}。</b>
+     * 实测 {@code TIMESTAMPDIFF} 报 {@code Unknown column [SECOND]}
+     * （它把单位当成了列名），{@code DATEDIFF} 报 {@code Unknown function}。
+     *
+     * <h2>用毫秒时间戳做算术</h2>
+     *
+     * <p>{@code CAST(时间列 AS LONG)} 得到**毫秒**时间戳（实测
+     * {@code CAST(MAX(biz_date) AS LONG)} → {@code 1795651199000}）。
+     * 所以差值就是两个毫秒数相减，再换算到目标单位：
+     * {@code (CAST(end AS LONG) - CAST(start AS LONG)) / 1000}。
+     *
+     * <p>已验证：{@code (1795651200000 - CAST(MAX(dt) AS LONG)) / 1000} → {@code 1}，正确。
+     *
+     * <h2>限制：CAST 不能作用于字符串字面量</h2>
+     *
+     * <p>实测 {@code CAST('2026-11-26' AS LONG)} 报
+     * {@code cannot cast [2026-11-26] to [long]}，{@code TIMESTAMP '...'} 字面量
+     * 也不被接受。所以端点是字符串字面量时，调用方传进来的值必须是
+     * **已经是毫秒的数值**——见 {@code MetricSqlRenderer} 对 ES 的处理：
+     * 它把目标日期先换算成毫秒常量再内联。
+     */
+    /**
+     * ES 的延迟端点必须是毫秒数值，见 {@link SqlDialect#timeDiffEndpointsInMillis()}。
+     */
+    @Override
+    public boolean timeDiffEndpointsInMillis() {
+        return true;
     }
 
     @Override
     public String timeDiffToNumber(String unit, String startExpr, String endExpr) {
-        // TIMESTAMPDIFF 是 ES 支持的标量函数
-        return "TIMESTAMPDIFF(" + unit + ", " + startExpr + ", " + endExpr + ")";
+        long divisor = switch (unit == null ? "" : unit.trim().toUpperCase(Locale.ROOT)) {
+            case "SECOND" -> 1_000L;
+            case "MINUTE" -> 60_000L;
+            case "HOUR" -> 3_600_000L;
+            case "DAY" -> 86_400_000L;
+            default -> throw new IllegalArgumentException(
+                    "时间差单位只支持 SECOND / MINUTE / HOUR / DAY，实际：" + unit);
+        };
+        return "(CAST(" + endExpr + " AS LONG) - CAST(" + startExpr + " AS LONG)) / " + divisor;
     }
 
     /**

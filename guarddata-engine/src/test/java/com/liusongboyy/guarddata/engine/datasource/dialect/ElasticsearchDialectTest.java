@@ -89,25 +89,50 @@ class ElasticsearchDialectTest {
     }
 
     @Test
-    void 月份截断用DATE_FORMAT() {
-        // ES 的 DATE_FORMAT 与 MySQL 同一个模式语言
-        assertEquals("DATE_FORMAT(\"dt\", '%Y-%m')", es.monthBucket("\"dt\""));
+    @DisplayName("月份用嵌套 CONCAT（ES 6.8.6 没有 DATE_FORMAT）")
+    void 月份截断用嵌套CONCAT() {
+        // 实测 ES 6.8.6：DATE_FORMAT / DATETIME_FORMAT 都不存在，
+        // 且 CONCAT 只接受两个参数（三参数报 expects exactly two arguments）
+        assertEquals(
+                "CONCAT(CONCAT(CAST(YEAR(\"dt\") AS STRING), '-'), CAST(MONTH(\"dt\") AS STRING))",
+                es.monthBucket("\"dt\""));
     }
 
     @Test
-    void 年份用YEAR函数() {
-        assertEquals("YEAR(\"dt\")", es.yearBucket("\"dt\""));
+    @DisplayName("年份用 SUBSTRING（YEAR 在 GROUP BY 里返回错的年）")
+    void 年份用SUBSTRING() {
+        // 实测 ES 6.8.6 的 bug：YEAR(dt) 单值返回 2026，
+        // 而 GROUP BY YEAR(dt) 返回 2025——两年的数据混在一起还不报错
+        assertEquals("SUBSTRING(CAST(\"dt\" AS STRING), 1, 4)", es.yearBucket("\"dt\""));
+        assertFalse(es.yearBucket("\"dt\"").contains("YEAR"),
+                "YEAR() 在分组里给出错的年份，不能用作分组键");
     }
 
     @Test
-    void 时间平移用DATE_ADD() {
-        assertEquals("DATE_ADD(\"dt\", INTERVAL 1 DAY)", es.addInterval("DAY", "\"dt\"", 1));
-        assertEquals("DATE_ADD(\"dt\", INTERVAL -7 DAY)", es.addInterval("DAY", "\"dt\"", -7));
+    @DisplayName("时间平移用 INTERVAL 运算符（ES 6.8.6 没有 DATE_ADD）")
+    void 时间平移用INTERVAL运算符() {
+        // 实测 ES 6.8.6：DATE_ADD / DATETIME_ADD 都不存在
+        assertEquals("\"dt\" + INTERVAL 1 DAY", es.addInterval("DAY", "\"dt\"", 1));
+        // 负数用减法形式，语义更直白且避免解析问题
+        assertEquals("\"dt\" - INTERVAL 7 DAY", es.addInterval("DAY", "\"dt\"", -7));
     }
 
     @Test
-    void 时间差用TIMESTAMPDIFF() {
-        assertEquals("TIMESTAMPDIFF(SECOND, a, b)", es.timeDiffToNumber("SECOND", "a", "b"));
+    @DisplayName("时间差用毫秒算术（ES 6.8.6 没有 TIMESTAMPDIFF）")
+    void 时间差用毫秒算术() {
+        // 实测 ES 6.8.6：TIMESTAMPDIFF 报 Unknown column [SECOND]，
+        // DATEDIFF 报 Unknown function
+        assertEquals("(CAST(b AS LONG) - CAST(a AS LONG)) / 1000",
+                es.timeDiffToNumber("SECOND", "a", "b"));
+        assertEquals("(CAST(b AS LONG) - CAST(a AS LONG)) / 86400000",
+                es.timeDiffToNumber("DAY", "a", "b"));
+    }
+
+    @Test
+    @DisplayName("★ 声明了端点要用毫秒（ES 无法 CAST 日期字面量）")
+    void 端点用毫秒() {
+        assertTrue(es.timeDiffEndpointsInMillis(),
+                "ES 不接受 CAST('2026-11-26' AS LONG)，端点必须是毫秒数值");
     }
 
     @Test

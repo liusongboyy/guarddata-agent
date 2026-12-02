@@ -127,6 +127,28 @@ public interface SqlDialect {
     String timeDiffToNumber(String unit, String startExpr, String endExpr);
 
     /**
+     * 时间差的端点是否必须用**毫秒数值**而不是日期字符串。
+     *
+     * <h2>为什么需要这个开关</h2>
+     *
+     * <p>延迟检查的结束端点是"分区右边界"，由调用方作为参数传进来
+     * （{@code RenderedSql} 的参数，最终内联成 {@code '2026-11-26'} 这样的字面量）。
+     *
+     * <p>而 Elasticsearch **无法把日期字面量转成时间戳**：实测
+     * {@code CAST('2026-11-26' AS LONG)} 报 {@code cannot cast [2026-11-26] to [long]}，
+     * {@code TIMESTAMP '2026-11-26 00:00:00'} 这种字面量语法也不被接受。
+     * 它只能对**列表达式**做 {@code CAST(... AS LONG)}。
+     *
+     * <p>所以 ES 的延迟必须写成"毫秒常量 − CAST(列 AS LONG)"，
+     * 也就是端点要由渲染器预先换算成毫秒数。
+     *
+     * @return true 表示 {@link #timeDiffToNumber} 的端点参数应当传毫秒数值
+     */
+    default boolean timeDiffEndpointsInMillis() {
+        return false;
+    }
+
+    /**
      * 给时间表达式加上若干个单位。
      *
      * <p>同环比要用的：把**上一期**的行平移到本期的时间轴上，才能按同一个分组键对齐

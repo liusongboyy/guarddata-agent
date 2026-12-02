@@ -107,11 +107,23 @@ public final class MetricSqlRenderer {
             throw new IllegalArgumentException("数据延迟检查必须给出目标分区");
         }
         String col = dialect.quoteIdentifier(timeColumn);
+
+        // **端点格式按方言决定。**
+        //
+        // 关系库把日期当字符串传入（`TIMESTAMPDIFF(SECOND, MAX(dt), '2026-11-26')`）；
+        // 而 ES 不能把日期字面量转成时间戳，只能传毫秒数值——
+        // 见 SqlDialect#timeDiffEndpointsInMillis 的说明。
+        Object endPoint = dialect.timeDiffEndpointsInMillis()
+                // 分区右边界是当天 00:00:00，用 UTC 毫秒与 ES 的 CAST 口径一致
+                ? (Object) targetDay.atStartOfDay(java.time.ZoneOffset.UTC)
+                        .toInstant().toEpochMilli()
+                : targetDay.toString();
+
         // 延迟秒数交给数据库算差值，语言中立：各家 timeDiffToNumber 都能算
         String diff = dialect.timeDiffToNumber("SECOND",
                 "MAX(" + col + ")", "?");
         List<Object> params = new ArrayList<>(2);
-        params.add(targetDay.toString());
+        params.add(endPoint);
         params.add(targetDay.toString());
         // **必须限定到目标分区之内。**
         //

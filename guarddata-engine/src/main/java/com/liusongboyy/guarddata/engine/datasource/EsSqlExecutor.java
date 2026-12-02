@@ -160,6 +160,11 @@ public class EsSqlExecutor implements QueryExecutor {
             // ES 的错误在 body 的 error.reason 里，比 HTTP 状态码具体得多：
             // 400 可能是语法错、字段不存在、或者索引不存在，三者排查方向完全不同
             String reason = extractError(resp.body());
+            // **把失败的 SQL 记下来。**
+            // 只报"ES 返回 HTTP 400"时，排查要从"哪个字段写错了"倒推，
+            // 而 ES 的 reason 常常被换行截断（它把多个 problem 用 \n 连起来）。
+            // 有了这行，能直接对比"发出去的 SQL"与"ES 说的是哪一段"。
+            log.warn("ES 查询失败（HTTP {}）：{}\nSQL: {}", resp.statusCode(), reason, query);
             throw new SqlExecutor.SqlExecutionException(
                     "ES 返回 HTTP %d：%s".formatted(resp.statusCode(), reason));
         }
