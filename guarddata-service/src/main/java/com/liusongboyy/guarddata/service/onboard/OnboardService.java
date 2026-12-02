@@ -400,23 +400,56 @@ public class OnboardService {
      *
      * <p>实测的集群就是这样：字段名 {@code time}、类型 {@code VARCHAR}。
      */
-    private static boolean looksLikeTime(MetaReader.ColumnMeta c) {
+    static boolean looksLikeTime(MetaReader.ColumnMeta c) {
         String type = c.type() == null ? "" : c.type().toLowerCase(java.util.Locale.ROOT);
         String mapping = c.mapping() == null ? "" : c.mapping().toLowerCase(java.util.Locale.ROOT);
-        if (type.contains("date") || type.contains("time")
-                || mapping.equals("date") || mapping.contains("date")) {
-            return true;
-        }
         String name = c.name() == null ? "" : c.name().toLowerCase(java.util.Locale.ROOT);
         // 去掉 .keyword 后缀：time.keyword 与 time 是同一列的两种形态，
         // 只保留可比较的那个（.keyword）
         String base = name.endsWith(".keyword")
                 ? name.substring(0, name.length() - ".keyword".length()) : name;
-        return base.equals("dt") || base.equals("date") || base.equals("time")
+
+        // **名字像时间，类型却不是可比的日期/字符串——不能当时间列。**
+        //
+        // 实测踩到：某 ES 索引里有 `bill_time`（float，营业时间的小时数如 14.5）
+        // 和 `biz_date`（datetime）。旧判据只看名字以 `_time` 结尾，
+        // 于是选中了 `bill_time`，画像发出
+        // `range: {bill_time: {from: "2026-11-23"}}` —— 对 float 做日期范围查询，
+        // ES 直接 400 `failed to create query`。而报错信息里没有 `bill_time`
+        // 之外的线索，接入向导只显示"画像失败"。
+        //
+        // 数值类型明确排除：时间列必须能和时间做比较。ES 里字符串
+        // （keyword/text）是常见的时间列载体（写入方没用 date mapping），
+        // 所以不能一律要求 date 类型。
+        if (isNumeric(type) && !type.contains("date") && !type.contains("timestamp")) {
+            return false;
+        }
+        if (type.contains("date") || type.contains("timestamp")
+                || mapping.equals("date") || mapping.contains("date")) {
+            return true;
+        }
+        // 走到这里类型不是日期。只有名称明确像日期时才接受——
+        // 且不再接受 `_time` 后缀：`xxx_time` 在 ES 里常是数值（小时/耗时）
+        // 名字像日期的接受。**`_time` 后缀刻意不再接受**：ES 里 `xxx_time`
+        // 常是数值（营业小时、耗时），见方法注释。
+        //
+        // `yw` / `ym` 是业务上把「年周」「年月」存成字符串的列（实测这个集群
+        // 的周/月索引就是这样：yw=202647、ym=202610）。它们不是日期类型，
+        // 名字也不带 date，但确实是这条索引唯一的时间维度。
+        return base.equals("dt") || base.equals("date")
                 || base.equals("@timestamp") || base.endsWith("_date")
-                || base.endsWith("_time") || base.endsWith("_at")
                 || base.equals("created_at") || base.equals("updated_at")
-                || base.contains("timestamp");
+                || base.endsWith("_dt")
+                || base.equals("yw") || base.equals("ym") || base.equals("year_week")
+                || base.equals("year_month");
+    }
+
+    /** ES 的 SQL 类型与关系库的类型都覆盖：int/bigint/float/double/decimal/real。 */
+    private static boolean isNumeric(String type) {
+        return type.contains("int") || type.contains("long") || type.contains("float")
+                || type.contains("double") || type.contains("decimal")
+                || type.contains("numeric") || type.contains("real")
+                || type.contains("short") || type.contains("byte");
     }
 
     /**
