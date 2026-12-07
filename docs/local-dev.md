@@ -10,7 +10,7 @@
 ## 1. 起 iam-platform（身份）
 
 ```bash
-git clone https://github.com/liusongboyy/iam-platform.git ../iam-platform
+git clone https://github.com/ai-data-org/iam-platform.git ../iam-platform
 cd ../iam-platform
 
 # 建库（库名默认 chatdata_iam，与 IAM 的 application.yml 一致）

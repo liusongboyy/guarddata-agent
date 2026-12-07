@@ -12,7 +12,7 @@ Supersedes: ADR-0004
 复用它就意味着两个产品共用一个仓库、一套发布节奏。
 
 **这个前提已经不成立。** 用户、组织、角色、权限已经从 chatdata-agent 物理拆分成
-独立平台 [`iam-platform`](https://github.com/liusongboyy/iam-platform)：
+独立平台 [`iam-platform`](https://github.com/ai-data-org/iam-platform)：
 
 | 模块 | 内容 |
 |---|---|

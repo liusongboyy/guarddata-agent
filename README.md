@@ -3,19 +3,19 @@
 **把「数据出问题了」变成「哪里出了问题、为什么、从哪查起」，且每一步都有证据。**
 
 数据质量 Agent 平台：自动发现表与指标的异常，做确定性下钻归因，再用模型把结论
-写成业务方读得懂的话。技术栈与 [chatdata-agent](https://github.com/liusongboyy/chatdata-agent) 完全一致。
+写成业务方读得懂的话。技术栈与 [chatdata-agent](https://github.com/ai-data-org/chatdata-agent) 完全一致。
 
 > 判定是确定性的，模型只负责措辞。所以同一份数据、同一套配置，重跑永远是同一个结论。
 
 - Status: **M1–M3 已完成**（检测闭环、事件告警、指标归因）；M4 假设生成与管理台补齐进行中
 - 技术栈：Java 21 · Spring Boot 4.1 · MyBatis-Plus · Vue 3 · agentscope-java
-- 身份：复用 [iam-platform](https://github.com/liusongboyy/iam-platform)（[ADR-0006](docs/adr/0006-reuse-iam-platform.md)）。
+- 身份：复用 [iam-platform](https://github.com/ai-data-org/iam-platform)（[ADR-0006](docs/adr/0006-reuse-iam-platform.md)）。
   构建前需先在该仓库 `mvn install` 一次，本仓库依赖它的 `iam-client`
 
 > **这套系统由三个仓库组成**：本仓库是**数据质量监控**；
-> 问数在 [chatdata-agent](https://github.com/liusongboyy/chatdata-agent)；
-> 账号与组织权限在 [iam-platform](https://github.com/liusongboyy/iam-platform)。
-> 从 [ai-data-platform](https://github.com/liusongboyy/ai-data-platform) 开始看全景。
+> 问数在 [chatdata-agent](https://github.com/ai-data-org/chatdata-agent)；
+> 账号与组织权限在 [iam-platform](https://github.com/ai-data-org/iam-platform)。
+> 从 [ai-data-platform](https://github.com/ai-data-org/ai-data-platform) 开始看全景。
 
 ---
 
@@ -25,7 +25,7 @@
 
 ```bash
 # 0) 先装 IAM 的 SDK（只需一次；不装会报 iam-client:0.1.0-SNAPSHOT was not found）
-git clone https://github.com/liusongboyy/iam-platform.git /tmp/iam-platform
+git clone https://github.com/ai-data-org/iam-platform.git /tmp/iam-platform
 cd /tmp/iam-platform && mvn -DskipTests install -pl iam-client -am && cd -
 
 # 1) 起依赖（MySQL 13307 / Redis 16380，避开本机 3306/6379 与问数的 13306/16379）

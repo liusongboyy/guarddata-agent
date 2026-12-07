@@ -1,5 +1,5 @@
 blank_issues_enabled: false
 contact_links:
   - name: 安全问题
-    url: https://github.com/liusongboyy/guarddata-agent/security/advisories/new
+    url: https://github.com/ai-data-org/guarddata-agent/security/advisories/new
     about: 请用私人漏洞报告，不要开公开 issue

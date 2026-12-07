@@ -2,7 +2,7 @@
 
 - Status: Draft
 - Date: 2026-11-15
-- 参照实现：[chatdata-agent](https://github.com/liusongboyy/chatdata-agent)（技术栈完全对齐）
+- 参照实现：[chatdata-agent](https://github.com/ai-data-org/chatdata-agent)（技术栈完全对齐）
 
 ## 0. 结论先行
 

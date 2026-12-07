@@ -2,7 +2,7 @@
 
 ## 报告漏洞
 
-**请不要开公开 issue。** 用 GitHub 的 [私人漏洞报告](https://github.com/liusongboyy/guarddata-agent/security/advisories/new)
+**请不要开公开 issue。** 用 GitHub 的 [私人漏洞报告](https://github.com/ai-data-org/guarddata-agent/security/advisories/new)
 或直接邮件联系维护者。
 
 ## 支持范围

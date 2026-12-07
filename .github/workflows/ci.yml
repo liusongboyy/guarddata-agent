@@ -23,7 +23,7 @@ jobs:
       - name: Install iam-client from iam-platform
         run: |
           set -e
-          git clone --depth 1 https://github.com/liusongboyy/iam-platform.git /tmp/iam-platform
+          git clone --depth 1 https://github.com/ai-data-org/iam-platform.git /tmp/iam-platform
           cd /tmp/iam-platform
           mvn -B -q -DskipTests install -pl iam-client -am
 
