@@ -12,6 +12,57 @@
 - 身份：复用 [iam-platform](https://github.com/liusongboyy/iam-platform)（[ADR-0006](docs/adr/0006-reuse-iam-platform.md)）。
   构建前需先在该仓库 `mvn install` 一次，本仓库依赖它的 `iam-client`
 
+> **这套系统由三个仓库组成**：本仓库是**数据质量监控**；
+> 问数在 [chatdata-agent](https://github.com/liusongboyy/chatdata-agent)；
+> 账号与组织权限在 [iam-platform](https://github.com/liusongboyy/iam-platform)。
+> 从 [ai-data-platform](https://github.com/liusongboyy/ai-data-platform) 开始看全景。
+
+---
+
+## 快速开始
+
+需要 **Java 21**、**Maven**、**MySQL 8**、**Redis**、**Docker**、**Git**。
+
+```bash
+# 0) 先装 IAM 的 SDK（只需一次；不装会报 iam-client:0.1.0-SNAPSHOT was not found）
+git clone https://github.com/liusongboyy/iam-platform.git /tmp/iam-platform
+cd /tmp/iam-platform && mvn -DskipTests install -pl iam-client -am && cd -
+
+# 1) 起依赖（MySQL 13307 / Redis 16380，避开本机 3306/6379 与问数的 13306/16379）
+docker compose up -d
+
+# 2) 配置
+cp .env.example .env          # 填数据库密码；密钥用 openssl rand -base64 32 生成
+set -a; . ./.env; set +a
+
+# 3) 建库
+mysql -h127.0.0.1 -P13307 -uroot -p -e "CREATE DATABASE guarddata_ask DEFAULT CHARSET utf8mb4;"
+for f in 01 02 03 04 05; do mysql -h127.0.0.1 -P13307 -uroot -p guarddata_ask < sql/$f-*.sql; done
+
+# 4) 构建并启动（IAM 要先在 :9000 起起来，见下方「身份」）
+mvn -DskipTests package
+java -jar guarddata-service/target/*.jar &
+java -jar guarddata-gateway/target/*.jar &
+```
+
+打开 <http://127.0.0.1:9080/>（网关）。**登录页在 IAM**——本应用的 `/app/login`
+只做一次跳转，所以 IAM 必须已经起在 :9000。
+
+### 身份：先在 IAM 里登记本平台
+
+本仓库不带身份库。第一次跑需要：
+
+1. 在 iam-platform 仓库建库、起 IAM（:9000），见它的 `docs/local-dev.md`
+2. 在 IAM 管理台「应用」页新建应用，应用编码 `guard`、回调
+   `http://127.0.0.1:9080/bff/callback`，记下 `client_secret`
+3. 把它填进 `.env` 的 `IAM_BFF_SECRET`
+
+`IAM_RESOURCE_SECRET` 不配也能跑，只是不上报权限清单（已有权限照常生效）。
+**三处地址必须一致**：网关的 `IAM_ISSUER`、service 的 `IAM_BASE_URL`、
+IAM 自己的 `IAM_ISSUER`。不一致的症状是"令牌无效"。
+
+**完整步骤见 [docs/local-dev.md](docs/local-dev.md)。**
+
 ---
 
 ## 它解决什么

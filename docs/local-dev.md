@@ -10,11 +10,12 @@
 ## 1. 起 iam-platform（身份）
 
 ```bash
-cd ~/selfProjects/iam-platform
+git clone https://github.com/liusongboyy/iam-platform.git ../iam-platform
+cd ../iam-platform
 
 # 建库（库名默认 chatdata_iam，与 IAM 的 application.yml 一致）
-mysql -h127.0.0.1 -P3306 -uroot -p < sql/01-schema.sql
-for f in sql/0*.sql sql/1*.sql; do mysql -h127.0.0.1 -P3306 -uroot -p chatdata_iam < "$f"; done
+mysql -h127.0.0.1 -P3306 -uroot -p -e "CREATE DATABASE IF NOT EXISTS chatdata_iam DEFAULT CHARSET utf8mb4"
+for f in sql/*.sql; do mysql -h127.0.0.1 -P3306 -uroot -p chatdata_iam < "$f"; done
 
 export IAM_BFF_SECRET=$(openssl rand -base64 32)
 export IAM_RESOURCE_SECRET=$(openssl rand -base64 32)
@@ -33,7 +34,7 @@ java -jar iam-server/target/iam-server-*.jar
 ## 2. 起本仓库的依赖
 
 ```bash
-cd ~/selfProjects/guarddata-agent
+cd ../guarddata-agent
 docker compose up -d
 ```
 

@@ -1,0 +1,41 @@
+name: Bug report
+description: 报告一个问题
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        误报 / 漏报类问题，最有价值的是**那条判定的数字**：
+        基线是多少、当前值多少、σ̂ 多少、触发的阈值是什么。
+        只说"它报了但我看着正常"，没法判断是算法问题还是数据问题。
+  - type: textarea
+    id: what
+    attributes:
+      label: 现象
+      description: 期望什么、实际什么
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 证据
+      description: 涉及的判定数字、归因输出、相关表与时间窗
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本
+      description: 输出 `git log -1 --oneline`
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志
+      description: 相关日志（**不要贴令牌、密钥、密码**）
+      render: shell

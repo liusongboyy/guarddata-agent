@@ -1,10 +1,20 @@
 target/
 *.iml
 .idea/
-.env
 .DS_Store
 .scratch/
 *.log
+
+# ── 密钥与本地配置（绝不要提交）──
+.env
+.env.*
+!.env.example
+*.local
+*.pem
+*.key
+*.p12
+*.jks
+secrets.*
 
 # 前端依赖与产物。产物由 npm run build 生成后**要提交**
 # （Maven 不构建前端，删掉它们 clone 下来就是白屏），但 node_modules 不提交
